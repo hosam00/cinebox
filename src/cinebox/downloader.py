@@ -66,14 +66,19 @@ def download_stream(
     Log.debug(f"Running yt-dlp for {stream.provider or 'stream'}.")
     # Capture output: yt-dlp's progress bars would otherwise write into the
     # Rich Live screen and corrupt the TUI. Keep a short tail for failures.
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-    if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "").strip()
-        if detail:
-            detail = detail[-800:]
-        raise RuntimeError(
-            f"yt-dlp exited with code {proc.returncode}." + (f" {detail}" if detail else "")
-        )
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()
+            if detail:
+                detail = detail[-800:]
+            raise RuntimeError(
+                f"yt-dlp exited with code {proc.returncode}." + (f" {detail}" if detail else "")
+            )
+    finally:
+        cleanup = getattr(stream, "cleanup", None)
+        if callable(cleanup):
+            cleanup()
 
     # Find the resulting file (yt-dlp may remux to mkv/mp4/webm).
     # Do not use glob: titles can contain glob metacharacters such as [ ].

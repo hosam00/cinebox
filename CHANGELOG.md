@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-11-24
+
+### Changed
+
+- `multiembed` provider disabled by default; it remains available for opt-in use
+  but is skipped during automatic resolution because the endpoint is
+  Cloudflare Turnstile-gated.
+
+### Fixed
+
+- `imdb_su` stream resolution updated for the current player flow: `va_src`
+  discovery, `CONFIG` API token, `stream_urls` + `api_token` request, encrypted
+  payload decryption via sandboxed `wasmtime`, and tokenized HLS playback.
+- `vidsrc` stream resolution updated for the current `vsembed`/`CFG`/`CONFIG`
+  flow, including `data.vidsrc.sh` metadata, pool-host selection, `vs` WASM
+  decryption, and tokenized HLS playback.
+- Tokenized `/pl/` HLS playlists rewritten and served through a local loopback
+  HTTP server so mpv, VLC, and yt-dlp can play/download without exposing local
+  `file://` stream URLs to HTTP-only validation.
+- Temporary local HLS sessions cleaned up after playback and downloads.
+
 ## [0.2.0] - 2026-10-22
 
 ### Added
@@ -62,6 +83,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Headless/non-interactive fallback for piped & SSH sessions.
 - 104 hermetic tests; ruff-clean.
 
-[Unreleased]: https://github.com/hosam00/cinebox/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/hosam00/cinebox/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/hosam00/cinebox/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/hosam00/cinebox/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/hosam00/cinebox/releases/tag/v0.1.0

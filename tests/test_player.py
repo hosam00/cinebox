@@ -85,7 +85,10 @@ def test_build_vlc_cmd_sends_supported_request_headers():
     assert not any(arg.startswith("--http-origin=") for arg in cmd)
 
 
-@pytest.mark.parametrize("url", ["x", "--exec=rm -rf /", "file:///tmp/x.m3u8"])
+@pytest.mark.parametrize(
+    "url",
+    ["x", "--exec=rm -rf /", "file:///tmp/x.m3u8", "ftp://127.0.0.1/x.m3u8"],
+)
 def test_player_rejects_non_http_stream_url(url):
     stream = StreamInfo(url=url, provider="fake")
     with pytest.raises(ValueError):

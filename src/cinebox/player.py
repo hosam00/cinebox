@@ -106,16 +106,21 @@ def play(
         )
 
     Log.debug(f"Exec {player_path}.")
-    proc = subprocess.run(
-        [player_path, *cmd[1:]],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    if player == "vlc" and "input can't be opened" in (proc.stderr or ""):
-        raise RuntimeError("VLC could not open the stream.")
-    return proc.returncode
+    try:
+        proc = subprocess.run(
+            [player_path, *cmd[1:]],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        if player == "vlc" and "input can't be opened" in (proc.stderr or ""):
+            raise RuntimeError("VLC could not open the stream.")
+        return proc.returncode
+    finally:
+        cleanup = getattr(stream, "cleanup", None)
+        if callable(cleanup):
+            cleanup()
 
 
 def player_exists(player: str) -> bool:

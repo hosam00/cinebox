@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-from urllib.parse import parse_qs, urlparse
+from pathlib import Path
 
 import pytest
 
-import cinebox.providers.vidsrc as vidsrc
 from cinebox.models import MediaType, SearchResult, StreamInfo
 from cinebox.providers import (
     ImdbSuProvider,
-    MultiEmbedProvider,
     ProviderRegistry,
     ResolutionError,
     VidSrcProvider,
@@ -99,10 +97,10 @@ def test_discovery_orders_by_priority() -> None:
 
 def test_build_registry_instantiates_in_priority_order() -> None:
     registry = build_registry()
-    assert registry.names() == ["imdb_su", "vidsrc", "multiembed"]
+    assert registry.names() == ["imdb_su", "vidsrc"]
 
     types = {p.__class__ for p in registry.providers}
-    assert types == {ImdbSuProvider, VidSrcProvider, MultiEmbedProvider}
+    assert types == {ImdbSuProvider, VidSrcProvider}
 
 
 def test_discovery_skips_broken_module(monkeypatch) -> None:
@@ -258,120 +256,136 @@ def test_search_result_rejects_unscoped_garbage() -> None:
         SearchResult(imdb_id="garbage", title="x", media_type=MediaType.MOVIE)
 
 
-def test_vidsrc_propagates_tv_season_and_episode(monkeypatch) -> None:
-    calls = {}
+def test_prepared_hls_serves_http_playlist_with_tokenized_children(monkeypatch) -> None:
+    from urllib.parse import urlparse
 
-    def fake_src(media_type, imdb_id, season=None, episode=None):
-        calls["src"] = (media_type, imdb_id, season, episode)
-        return "https://embed.example/embed/tv/tt0903747/1/2"
+    import httpx
 
-    def fake_meta(media_type, imdb_id, host, season=None, episode=None):
-        calls["meta"] = (media_type, imdb_id, host, season, episode)
-        return {"data": {"stream_urls": ["https://cdn.example/x.m3u8"]}}
+    from cinebox.providers import vaplayer
 
-    monkeypatch.setattr(vidsrc, "_vs_src", fake_src)
-    monkeypatch.setattr(vidsrc, "_meta_api", fake_meta)
-
-    stream = VidSrcProvider().resolve("tt0903747", MediaType.TV, season=1, episode=2)
-
-    assert calls["src"] == (MediaType.TV, "tt0903747", 1, 2)
-    assert calls["meta"] == (MediaType.TV, "tt0903747", "embed.example", 1, 2)
-    assert stream.url == "https://cdn.example/x.m3u8"
-
-
-def test_vidsrc_src_url_includes_tv_episode(monkeypatch) -> None:
-    captured = {}
-
-    def fake_fetch(host, url, referer, origin=""):
-        captured.update(url=url, referer=referer, origin=origin)
-        return '{"src":"https://embed.example/embed/tv/tt0903747/1/2"}'
-
-    monkeypatch.setattr(vidsrc, "_fetch", fake_fetch)
-
-    src = vidsrc._vs_src(MediaType.TV, "tt0903747", season=1, episode=2)
-
-    assert src.endswith("/1/2")
-    assert "season=1" in captured["url"]
-    assert "episode=2" in captured["url"]
-    assert captured["referer"].endswith("/1/2/")
-
-
-def test_imdb_su_stream_api_tv_query_and_headers(monkeypatch) -> None:
-    from cinebox.providers import imdb_su
-
-    captured = {}
+    bodies = {
+        "master": "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://cdn.example/pl/variant\n",
+        "variant": "#EXTM3U\nhttps://cdn.example/seg/seg1.ts\n",
+    }
 
     class FakeResponse:
-        status_code = 200
+        def __init__(self, text: str) -> None:
+            self.text = text
+            self.headers = {"content-type": "application/vnd.apple.mpegurl"}
 
         def raise_for_status(self) -> None:
-            pass
-
-        def json(self) -> dict:
-            return {"status_code": "200", "data": {}}
+            return
 
     class FakeClient:
-        def __enter__(self) -> FakeClient:
-            return self
-
-        def __exit__(self, *args) -> bool:
-            return False
+        def __init__(self) -> None:
+            self.closed = False
 
         def get(self, url: str) -> FakeResponse:
-            captured["url"] = url
-            return FakeResponse()
+            parsed = urlparse(url)
+            name = parsed.path.rsplit("/", 1)[-1]
+            assert parsed.query == "token=jwt"
+            if name in bodies:
+                return FakeResponse(bodies[name])
+            return FakeResponse("segment")
 
-    def fake_client(*, headers=None, **kwargs):
-        captured["headers"] = headers
-        return FakeClient()
+        def close(self) -> None:
+            self.closed = True
 
-    monkeypatch.setattr(imdb_su, "new_http_client", fake_client)
+    client = FakeClient()
+    monkeypatch.setattr(vaplayer, "new_http_client", lambda *a, **k: client)
 
-    data = imdb_su.fetch_stream_api(
-        "tt0903747", MediaType.TV, season=1, episode=2, host="player.example"
+    url, session = vaplayer.prepare_hls_url(
+        "https://cdn.example/pl/master", "jwt", headers={"Referer": "https://player.example/"}
     )
+    assert session is not None
+    assert url == session.playback_url
+    assert url.startswith("http://127.0.0.1:")
 
-    assert data == {"status_code": "200", "data": {}}
-    query = parse_qs(urlparse(captured["url"]).query)
-    assert query == {
-        "imdb": ["tt0903747"],
-        "type": ["tv"],
-        "season": ["1"],
-        "episode": ["2"],
-    }
-    assert captured["headers"] == {
-        "Referer": "https://player.example/embed/tv/tt0903747/1/2",
-        "Origin": "https://player.example",
-    }
+    master = httpx.get(url, timeout=10.0)
+    assert "#EXTM3U" in master.text
+    child_url = next(line for line in master.text.splitlines() if line and not line.startswith("#"))
+    assert child_url.startswith("http://127.0.0.1:")
+
+    variant = httpx.get(child_url, timeout=10.0)
+    assert "token=jwt" in variant.text
+    assert "file://" not in variant.text
+
+    session.cleanup()
+    assert client.closed
+    assert not Path(session.tempdir).exists()
+
+
+def test_imdb_su_resolve_uses_va_src_and_decrypt(monkeypatch) -> None:
+    from cinebox.providers import imdb_su
+
+    monkeypatch.setattr(
+        imdb_su, "_va_src", lambda *a, **k: "https://player.example/embed/movie/tt0133093?va=x"
+    )
+    monkeypatch.setattr(
+        imdb_su,
+        "_player_config",
+        lambda *a, **k: {
+            "streamDataApiUrl": "https://streamdata.example/api.php",
+            "apiToken": "tok",
+        },
+    )
+    monkeypatch.setattr(
+        imdb_su,
+        "fetch_json",
+        lambda url, headers=None, timeout=20.0: {
+            "status_code": "200",
+            "data": {"title": "The Matrix", "stream_urls": "enc"},
+        },
+    )
+    monkeypatch.setattr(
+        imdb_su, "decrypt_stream_urls", lambda payload, headers=None: ["https://cdn.example/pl/abc"]
+    )
+    monkeypatch.setattr(imdb_su, "fetch_stream_token", lambda *a, **k: "jwt")
+    monkeypatch.setattr(
+        imdb_su,
+        "prepare_hls_url",
+        lambda url, token, headers=None: (
+            "http://127.0.0.1:12345/p0.m3u8",
+            None,
+        ),
+    )
+    monkeypatch.setattr(imdb_su, "_quality_variants", lambda *a, **k: ["1920x1080 (5.0 Mbps)"])
+
+    stream = imdb_su.ImdbSuProvider().resolve("tt0133093", MediaType.MOVIE)
+    assert stream.url == "http://127.0.0.1:12345/p0.m3u8"
+    assert stream.original_url == "https://cdn.example/pl/abc"
+    assert stream.provider == "imdb_su"
 
 
 def test_imdb_su_rejects_mismatched_season(monkeypatch) -> None:
     from cinebox.providers import imdb_su
 
-    monkeypatch.setattr(imdb_su, "_discover_player_host", lambda: "player.example")
+    monkeypatch.setattr(
+        imdb_su, "_va_src", lambda *a, **k: "https://player.example/embed/tv/tt0903747/1/1?va=x"
+    )
     monkeypatch.setattr(
         imdb_su,
-        "fetch_stream_api",
+        "_player_config",
         lambda *a, **k: {
-            "status_code": "200",
-            "data": {
-                "season": "2",
-                "episode": "1",
-                "stream_urls": ["https://cdn.example/x.m3u8"],
-            },
+            "streamDataApiUrl": "https://s/api.php",
+            "apiToken": "t",
         },
     )
+    monkeypatch.setattr(
+        imdb_su,
+        "fetch_json",
+        lambda *a, **k: {
+            "status_code": "200",
+            "data": {"season": "2", "episode": "1", "stream_urls": "enc"},
+        },
+    )
+    monkeypatch.setattr(imdb_su, "decrypt_stream_urls", lambda *a, **k: ["https://cdn/x.m3u8"])
     with pytest.raises(imdb_su.ImdbSuError, match="season 2"):
         imdb_su.ImdbSuProvider().resolve("tt0903747", MediaType.TV, season=1, episode=1)
 
 
-def test_imdb_su_requires_season_and_episode_together(monkeypatch) -> None:
+def test_imdb_su_requires_season_and_episode_together() -> None:
     from cinebox.providers import imdb_su
 
-    monkeypatch.setattr(
-        imdb_su,
-        "fetch_stream_api",
-        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not fetch")),
-    )
     with pytest.raises(imdb_su.ImdbSuError, match="together"):
         imdb_su.ImdbSuProvider().resolve("tt0903747", MediaType.TV, season=1)

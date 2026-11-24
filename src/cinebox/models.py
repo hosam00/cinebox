@@ -135,6 +135,24 @@ class StreamInfo(BaseModel):
     title: str = ""
     quality_choices: list[str] = Field(default_factory=list)
     subtitles: list[SubtitleTrack] = Field(default_factory=list)
+    original_url: str = ""
+    local_playback: bool = False
+
+    model_config = {"arbitrary_types_allowed": True, "extra": "allow"}
+
+    def playback_url(self) -> str:
+        return self.url
+
+    def cleanup(self) -> None:
+        session = getattr(self, "_hls_session", None)
+        if session is not None and hasattr(session, "cleanup"):
+            try:
+                session.cleanup()
+            finally:
+                try:
+                    object.__setattr__(self, "_hls_session", None)
+                except Exception:
+                    self._hls_session = None  # type: ignore[attr-defined]
 
     def get_headers(self) -> dict[str, str]:
         """Build final headers, injecting referer when present."""

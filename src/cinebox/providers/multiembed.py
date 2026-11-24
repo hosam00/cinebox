@@ -24,6 +24,7 @@ class MultiEmbedError(ProviderError):
 class MultiEmbedProvider(BaseProvider):
     name = "multiembed"
     priority = 30
+    enabled = False
 
     def resolve(
         self,

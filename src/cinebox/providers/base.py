@@ -25,6 +25,7 @@ class BaseProvider(abc.ABC):
 
     name: str = "base"
     priority: int = 100
+    enabled: bool = True
 
     def __init__(self) -> None:
         self.name = self.__class__.name
@@ -38,6 +39,9 @@ class BaseProvider(abc.ABC):
         episode: int | None = None,
     ) -> StreamInfo:
         """Resolve a playable stream URL for the given title."""
+
+    def is_enabled(self) -> bool:
+        return bool(self.enabled)
 
     def __repr__(self) -> str:
         return f"<{self.name}>"

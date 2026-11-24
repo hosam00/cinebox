@@ -20,7 +20,7 @@ from .history import HistoryManager
 from .models import MediaType, SearchResult, StreamInfo, SubtitleTrack
 from .player import play, player_exists
 from .providers import ResolutionError, build_registry
-from .providers.imdb_su import ImdbSuProvider, _discover_player_host
+from .providers.imdb_su import ImdbSuProvider
 from .search import search_all
 from .subtitles import (
     download_subtitle,
@@ -642,8 +642,7 @@ class CineApp:
         return base
 
     def _episode_map(self, imdb_id: str) -> dict[str, list[str]]:
-        host = _discover_player_host()
-        return ImdbSuProvider.episode_map(imdb_id, host)
+        return ImdbSuProvider.episode_map(imdb_id)
 
     def _load(self, message: str, func, *args):
         """Run with a progress spinner when interactive, else inline."""

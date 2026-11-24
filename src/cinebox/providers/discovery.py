@@ -70,7 +70,12 @@ def build_providers() -> list[BaseProvider]:
     providers: list[BaseProvider] = []
     for cls in iter_provider_classes():
         try:
-            providers.append(cls())
+            provider = cls()
         except Exception as e:  # noqa: BLE001 - isolate bad constructors
             Log.warn(f"Provider {cls.__name__} failed to initialize, skipping: {e}")
+            continue
+        if not getattr(provider, "is_enabled", lambda: True)():
+            Log.debug(f"Provider {provider.name!r} disabled, skipping.")
+            continue
+        providers.append(provider)
     return providers
