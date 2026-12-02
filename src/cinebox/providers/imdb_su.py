@@ -194,9 +194,13 @@ class ImdbSuProvider(BaseProvider):
             wrapper = f"{PLAYER_BASE}/embed/tv/{imdb_id}/1/1"
             cfg = _player_config(src, wrapper)
             api = cfg.get("streamDataApiUrl")
-            if not isinstance(api, str):
+            api_token = cfg.get("apiToken")
+            if not isinstance(api, str) or not isinstance(api_token, str):
                 return {}
-            data = fetch_json(api + f"?imdb={imdb_id}&type=tv")
+            from urllib.parse import quote
+
+            url = f"{api}?imdb={imdb_id}&type=tv&api_token={quote(api_token, safe='')}"
+            data = fetch_json(url, headers={"Referer": src, "Origin": wrapper})
             eps = data.get("data", {}).get("eps")
             return eps if isinstance(eps, dict) else {}
         except Exception as e:  # noqa: BLE001
