@@ -11,7 +11,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/hosam00/cinebox/blob/main/LICENSE)
 
 [![CI Status](https://github.com/hosam00/cinebox/actions/workflows/ci.yml/badge.svg)](https://github.com/hosam00/cinebox/actions/workflows/ci.yml)
-[![PyPI Workflow](https://img.shields.io/github/actions/workflow/status/hosam00/cinebox/pypi.yml?label=PyPI%20Publish&logo=pypi)](https://github.com/hosam00/cinebox/actions/workflows/pypi.yml)
+[![PyPI Workflow](https://img.shields.io/github/actions/workflow/status/hosam00/cinebox/release.yml?label=PyPI%20Publish&logo=pypi)](https://github.com/hosam00/cinebox/actions/workflows/release.yml)
 [![GitHub Stars](https://img.shields.io/github/stars/hosam00/cinebox?style=social)](https://github.com/hosam00/cinebox/stargazers)
 [![GitHub Forks](https://img.shields.io/github/forks/hosam00/cinebox?style=social)](https://github.com/hosam00/cinebox/network)
 
