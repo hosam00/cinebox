@@ -1256,11 +1256,11 @@ class CineboxCLI(click.Group):
 
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
         rest = super().parse_args(ctx, args)
-        protected = ctx._protected_args
+        protected = ctx.protected_args
         if protected and protected[0] not in self.commands:
             # Not a subcommand: keep every token as the direct search query.
             ctx.args = [*protected, *ctx.args]
-            ctx._protected_args = []
+            ctx.protected_args = []
         return rest
 
 
