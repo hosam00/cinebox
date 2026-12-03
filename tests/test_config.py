@@ -88,3 +88,18 @@ def test_unknown_quoted_dict_keys_roundtrip(isolated_config):
     config.set_config("player", "quality", "720p")
     parsed = tomllib.loads(path.read_text())
     assert parsed["custom"]["a b"]["x.y"] == 1
+
+
+def test_subtitle_preference_puts_default_first_and_dedupes():
+    config.set_config("subtitle", "default_lang", "ar")
+    config.set_config("subtitle", "languages", ["en", "ar", "fr"])
+
+    assert config.subtitle_preference() == "ar,en,fr"
+
+
+def test_configured_quality_uses_playback_and_download_sections():
+    config.set_config("player", "quality", "720p")
+    config.set_config("download", "quality", "480p")
+
+    assert config.configured_quality("play") == "720p"
+    assert config.configured_quality("download") == "480p"

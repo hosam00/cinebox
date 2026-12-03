@@ -19,7 +19,11 @@ DEFAULT_HEADERS = {"User-Agent": USER_AGENT}
 DEFAULTS: dict[str, dict] = {
     "player": {
         "default": "mpv",
+        # Playback quality: 1080p / 720p / 480p / best / ask.
+        "quality": "1080p",
+        "audio_lang": "jpn,ja,eng,en",
         "fullscreen": True,
+        "auto_next": True,
         "extra_args": [],
     },
     "download": {
@@ -27,6 +31,8 @@ DEFAULTS: dict[str, dict] = {
         "tv_dir": "~/Movies/TV",
         "quality": "1080p",
         "parallel_fragments": 3,
+        "parallel_downloads": 2,
+        "speed_limit": "unlimited",
     },
     "provider": {
         "primary": "imdb_su",
@@ -55,6 +61,7 @@ DEFAULTS: dict[str, dict] = {
     "ui": {
         "theme": "blue",
         "poster_scale": 1.0,
+        "show_donation": True,
     },
     "discord": {
         "enabled": False,
@@ -63,6 +70,13 @@ DEFAULTS: dict[str, dict] = {
     "history": {
         "enabled": True,
         "max_entries": 50,
+    },
+    "updater": {
+        "auto_update": True,
+    },
+    "stardima": {
+        "language": "dub",
+        "include_unknown": False,
     },
 }
 
@@ -76,6 +90,8 @@ _CONFIG_SECTIONS = (
     "ui",
     "discord",
     "history",
+    "updater",
+    "stardima",
 )
 
 
@@ -140,6 +156,50 @@ def get(section: str, key: str, default=None):
     """Fetch a single config value: get('player', 'default', 'mpv')."""
     config = load_config()
     return config.get(section, {}).get(key, default)
+
+
+def subtitle_preference() -> str:
+    """Return the player language preference list for subtitles.
+
+    The configured ``subtitle.default_lang`` comes first, followed by every
+    other language from ``subtitle.languages``. Both ``mpv --slang`` and
+    ``vlc --sub-language`` accept this comma-separated form.
+    """
+    default = str(get("subtitle", "default_lang", "en") or "en").strip()
+    raw = get("subtitle", "languages", ["en", "ar"]) or []
+    if isinstance(raw, str):
+        raw = raw.split(",")
+    others = [str(lang).strip() for lang in raw if str(lang).strip()]
+    ordered: list[str] = []
+    for lang in [default, *others]:
+        if lang and lang not in ordered:
+            ordered.append(lang)
+    return ",".join(ordered)
+
+
+def configured_quality(intent: str = "play") -> str:
+    """Return the saved quality preference for ``play`` or ``download``.
+
+    ``player.quality`` and ``download.quality`` may be a resolution bucket
+    (``1080p``/``720p``/``480p``/``best``) or ``ask`` to always open the
+    quality picker.
+    """
+    section, fallback = ("player", "1080p") if intent == "play" else ("download", "1080p")
+    return str(get(section, "quality", fallback) or fallback)
+
+
+def configured_provider_id() -> str:
+    """Return the provider selected in config.
+
+    ``provider.primary`` is the canonical key. Older builds wrote
+    ``provider.default``; honour it when the user has not set a primary
+    explicitly.
+    """
+    primary = str(get("provider", "primary", DEFAULTS["provider"]["primary"]))
+    legacy = get("provider", "default", None)
+    if legacy and primary == DEFAULTS["provider"]["primary"]:
+        return str(legacy)
+    return primary
 
 
 def _toml_key(key: object) -> str:

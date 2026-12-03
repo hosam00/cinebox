@@ -98,3 +98,28 @@ def test_download_stream_captures_output_and_reports_tail(tmp_path, monkeypatch)
     monkeypatch.setattr(downloader.subprocess, "run", fake_run)
     with pytest.raises(RuntimeError, match="ERROR: nope"):
         downloader.download_stream(stream, str(tmp_path))
+
+
+def test_download_stream_applies_saved_speed_limit(tmp_path, monkeypatch):
+    stream = StreamInfo(url="https://cdn.example/x.m3u8", provider="fake", title="Movie")
+    captured: dict[str, list[str]] = {}
+
+    def fake_get(section, key, default=None):
+        values = {"parallel_fragments": 1, "speed_limit": "2M"}
+        return values.get(key, default)
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        template = Path(cmd[cmd.index("--output") + 1])
+        name = template.name.replace("%(ext)s", "mp4")
+        (tmp_path / name).write_bytes(b"video")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(downloader, "_which_ytdlp", lambda: "yt-dlp")
+    monkeypatch.setattr(downloader, "get", fake_get)
+    monkeypatch.setattr(downloader.subprocess, "run", fake_run)
+
+    downloader.download_stream(stream, str(tmp_path))
+
+    cmd = captured["cmd"]
+    assert cmd[cmd.index("--limit-rate") + 1] == str(2 * 1024 * 1024)

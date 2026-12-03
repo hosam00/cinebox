@@ -119,7 +119,23 @@ def get_key() -> str | None:
     if not ch_bytes:
         return None
 
+    # Decode the whole UTF-8 sequence so search input can contain non-ASCII
+    # characters (Arabic titles, accents) instead of dropping continuation
+    # bytes one at a time.
+    first = ch_bytes[0]
+    if first >= 0xC0:
+        extra = 1 if first < 0xE0 else 2 if first < 0xF0 else 3
+        for _ in range(extra):
+            try:
+                nxt = os.read(fd, 1)
+            except OSError:
+                break
+            if not nxt:
+                break
+            ch_bytes += nxt
     ch = ch_bytes.decode("utf-8", errors="ignore")
+    if not ch:
+        return None
 
     if ch == "\x03":
         raise KeyboardInterrupt

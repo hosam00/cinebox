@@ -2,70 +2,88 @@
 
 # cinebox
 
-**Search, stream, and download movies and TV shows from your terminal.**
+**Search, stream, and download movies & TV shows in high definition with subtitles directly from your terminal.**
 
-[![CI](https://github.com/hosam00/cinebox/actions/workflows/ci.yml/badge.svg)](https://github.com/hosam00/cinebox/actions/workflows/ci.yml)
-[![PyPI](https://img.shields.io/pypi/v/cinebox?logo=pypi&logoColor=white)](https://pypi.org/project/cinebox/)
+[![Donate with PayPal](https://img.shields.io/badge/Donate-PayPal-00457C?logo=paypal&logoColor=white)](https://paypal.me/HossamGP?locale.x=en_US&country.x=EG)
+[![GitHub Release](https://img.shields.io/github/v/release/hosam00/cinebox?logo=github&label=Release)](https://github.com/hosam00/cinebox/releases)
+[![PyPI Version](https://img.shields.io/pypi/v/cinebox?logo=pypi&logoColor=white)](https://pypi.org/project/cinebox/)
 [![Python](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/hosam00/cinebox/blob/main/LICENSE)
-[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
+
+[![CI Status](https://github.com/hosam00/cinebox/actions/workflows/ci.yml/badge.svg)](https://github.com/hosam00/cinebox/actions/workflows/ci.yml)
+[![PyPI Workflow](https://img.shields.io/github/actions/workflow/status/hosam00/cinebox/pypi.yml?label=PyPI%20Publish&logo=pypi)](https://github.com/hosam00/cinebox/actions/workflows/pypi.yml)
+[![GitHub Stars](https://img.shields.io/github/stars/hosam00/cinebox?style=social)](https://github.com/hosam00/cinebox/stargazers)
+[![GitHub Forks](https://img.shields.io/github/forks/hosam00/cinebox?style=social)](https://github.com/hosam00/cinebox/network)
 
 </div>
 
-`cinebox` is a Python TUI for browsing IMDb, resolving playable streams through
-a provider chain, and opening them in **mpv** or **VLC**. It supports TV episode
-browsing, batch downloads, subtitles, history, favorites, and a configurable
-terminal interface.
+<div align="center">
 
-Inspired by [ani-cli](https://github.com/pystardust/ani-cli). `cinebox` indexes
-publicly accessible sources and hosts no media.
+[What's New](#whats-new) • [Providers](#providers--ecosystem) • [Installation](#installation) • [Usage](#usage--cli-guide) • [Shortcuts](#keyboard-shortcuts) • [Configuration](#configuration) • [Contributors](#contributors)
 
-## Features
+</div>
 
-- **Terminal-first interface** — arrow-key navigation, themed panels, ANSI
-  poster art, and a numbered fallback for SSH or non-interactive sessions.
-- **Movies and TV** — search IMDb, pick a season and episode, or jump directly
-  to an IMDb ID.
-- **Provider fallback chain** — if one source fails, the next provider is tried
-  automatically.
-- **Stream or download** — open a stream in mpv/VLC or save it locally with
-  yt-dlp. TV episodes can be marked and downloaded in batches.
-- **Subtitles** — keyless YIFY and SubSource sources, plus optional
-  OpenSubtitles support for movies and per-episode TV subtitles.
-- **History and favorites** — resume a recent title or keep a personal watch
-  list.
-- **Configurable** — player, download paths, quality, 17 color themes, poster
-  scale, subtitle languages, and Discord Rich Presence.
-- **Extensible** — drop a new provider into `src/cinebox/providers/` and it is
-  discovered automatically.
+---
 
-## Requirements
+## What's New
 
-- Python **3.11+**
-- **mpv** (default) or **VLC**
-- **yt-dlp** and **ffmpeg** on your `PATH` for downloads
-- Linux is the primary target; macOS should work when the media tools are
-  installed
+cinebox is a zero-friction terminal streamer/downloader for movies and TV shows. It resolves IMDb IDs through a provider chain, validates stream health, and hands off to your player of choice (mpv/VLC) or to yt-dlp for downloads.
 
-Optional: `pypresence` for Discord Rich Presence.
+| Feature | Highlights |
+| --- | --- |
+| **Provider Fallback Chain** | `imdb_su` (primary) → `vidsrc` (fallback) with automatic stream health validation (HEAD/Range requests). |
+| **Catalog Browsing** | Cinemeta-backed browse: Latest series, Popular movies, Featured, Genres — with pagination (`L` to load more). |
+| **Episode Picker** | Per-episode progress bars, `✓` watched at ≥85%, `●` last watched, `g` jump, `r` range (`1-12`, `3,5`), `a`/`n` all/none, `Space` toggle, `d` download marked. |
+| **History & Favorites** | Resume exact timestamp (`↵`), reopen episode list (`e`), remove (`r`), add/remove favorites (`f`). |
+| **Subtitles** | Keyless YIFY/SubSource + optional OpenSubtitles; auto-download by configured language order; tracks sorted by preference. |
+| **Playback Polish** | Persisted quality (`1080p/720p/480p/best/ask`), audio language (`--alang`), subtitle language (`--slang`/`--sub-language`), player probe with automatic fallback. |
+| **fzf Pipeline** | `cinebox -i "query"` → Title → Episode → Action (Play/Download/Quality) without full TUI. |
+| **Configurable** | 17 themes, download concurrency/speed limits, Discord Rich Presence, donation toggle, poster scale, Discord client ID. |
+| **Auto-Update** | `--update` flag + background auto-update on startup (configurable). |
+
+---
+
+## Providers & Ecosystem
+
+Switch providers in Settings (`S` / `c` / `O`) or via the `-p` CLI flag:
+
+| Provider | CLI Key | Role | Notes |
+| --- | --- | --- | --- |
+| **imdb_su** | `imdb_su` | Primary | Follows embed chain → vaplayer stream API; returns multi-quality HLS + subtitles. |
+| **vidsrc** | `vidsrc` | Fallback | Best-effort embed source; browser-gated results skipped; health-checked before use. |
+
+> Providers are tried in priority order. New providers can be dropped into `src/cinebox/providers/` and are auto-discovered.
+
+---
 
 ## Installation
 
-### Package manager
+### Prerequisites
+
+- **Python 3.11+**
+- **mpv** (recommended) or **VLC** — for playback
+- **yt-dlp** + **ffmpeg** on `PATH` — for downloads
+- **fzf** (optional) — for `cinebox -i` pipeline
+
+### Option 1: PyPI via pip (Linux, macOS, Windows)
 
 ```bash
-uv tool install cinebox
-# or
+# Install latest stable
 pipx install cinebox
+# or
+uv tool install cinebox
+
+# Run
+cinebox
 ```
 
-Run without installing:
+### Option 2: Run without installing
 
 ```bash
 uvx cinebox
 ```
 
-### From source
+### Option 3: Build from Source
 
 ```bash
 git clone https://github.com/hosam00/cinebox
@@ -74,107 +92,206 @@ uv sync --group dev
 uv run cinebox
 ```
 
-## Usage
+---
+
+## Usage & CLI Guide
+
+### 1. Full Terminal UI (Default)
+
+Launch the interactive home screen with catalog browsing, search, history, favorites, and settings:
 
 ```bash
-# Interactive home screen
 cinebox
+```
 
-# Search IMDb
-cinebox search "the matrix" -t movie
-cinebox search "breaking bad" -t tv
+### 2. Direct Query — Search & Play
 
-# Stream by IMDb ID
+```bash
+cinebox "the matrix"        # search → pick → play
+cinebox "breaking bad" -t tv
+```
+
+### 3. Fast fzf Pipeline (`-i`)
+
+```bash
+cinebox -i "dune"           # Title → Episode → Action (Play/Download/Quality)
+cinebox -i "game of thrones"
+```
+
+### 4. Provider Override (`-p`)
+
+```bash
+cinebox -p vidsrc "dune"
+cinebox -p imdb_su "inception"
+```
+
+### 5. Quality Override (`-q`)
+
+```bash
+cinebox -q 720p "the matrix"
+cinebox -q best "breaking bad" -t tv
+```
+
+### 6. Direct Play by IMDb ID
+
+```bash
 cinebox play tt0133093
 cinebox play tt0944947 -t tv -s 1 -e 1
+```
 
-# Download
+### 7. Download
+
+```bash
 cinebox download "the matrix" -q 720p
 cinebox download "breaking bad" -t tv
 ```
 
-| Command | Description |
-| --- | --- |
-| `cinebox` | Open the interactive home screen |
-| `cinebox search <query>` | Search IMDb and browse results |
-| `cinebox play <imdb-id>` | Stream a movie or TV episode directly |
-| `cinebox download <query>` | Search and download a title |
-
-For scripted or headless use:
+### 8. Update
 
 ```bash
-printf '1\n' | cinebox search "inception" -t movie
+cinebox --update            # check & install now
+cinebox --no-update         # skip auto-update this run
 ```
 
-Use `cinebox -v` for debug logging.
+---
 
-## Key bindings
+## Keyboard Shortcuts
 
-| Key | Context | Action |
-| --- | --- | --- |
-| `Up` / `Down` | All menus | Navigate |
-| `Enter` | Results | Play selected |
-| `Enter` | Quality menu | Watch |
-| `d` | Quality menu | Download at highlighted quality |
-| `d` | Episode picker | Download marked or highlighted episodes |
-| `Space` | Episode picker | Toggle episode mark |
-| `f` | Search results | Toggle favorite |
-| `b` | Any menu | Back |
-| `q` | Any menu | Quit |
+### Main TUI Navigation
+
+| Key | Action |
+| --- | --- |
+| `↑` / `↓` | Navigate lists and menus |
+| `Enter` / `↵` | Select / Play / Search |
+| `e` | Latest episodes (TV) |
+| `m` | Popular movies |
+| `p` | Popular (mixed) |
+| `r` | Featured (high IMDb rating) |
+| `g` | Browse genres |
+| `L` | Load more results (pagination) |
+| `f` | Toggle favorite (in results) |
+| `h` / `l` | History / Favorites |
+| `s` / `c` / `o` | Open Settings |
+| `p` | Switch provider |
+| `n` | Changelog |
+| `d` | Donate (toggleable via `ui.show_donation`) |
+| `b` / `ESC` | Back |
+| `q` / `Q` / `Ctrl+C` | Quit |
+
+### Episode Picker
+
+| Key | Action |
+| --- | --- |
+| `Space` | Toggle episode mark |
+| `a` / `A` | Select all episodes |
+| `n` / `N` | Clear all marks |
+| `g` / `G` | Jump to episode number |
+| `r` / `R` | Mark range (`1-12`, `3,5`, `all`) |
+| `Enter` | Play highlighted (or marked if any) |
+| `d` | Download marked / highlighted |
+| `b` | Back to season list |
+
+### History Menu
+
+| Key | Action |
+| --- | --- |
+| `↵` / `Enter` | Resume from saved position |
+| `e` / `E` | Reopen show's episode list |
+| `r` / `R` | Remove entry |
+| `b` | Back |
+
+### Quality Menu
+
+| Key | Action |
+| --- | --- |
+| `Enter` | Watch at highlighted quality |
+| `d` | Download at highlighted quality |
+| `b` | Back |
+
+### Video Player (mpv)
+
+| Key | Action |
+| --- | --- |
+| `Space` | Pause / Resume |
+| `←` / `→` | Seek -5s / +5s |
+| `[` / `]` | Decrease / Increase speed |
+| `F` | Toggle fullscreen |
+| `9` / `0` | Volume down / up |
+| `Q` | Quit (saves exact resume timestamp) |
+
+---
 
 ## Configuration
 
-The first run creates `~/.config/cinebox/config.toml`. Settings can also be
-edited from the TUI with `S`.
+First run creates `~/.config/cinebox/config.toml` (permissions `0600`). Edit from TUI with `S` or manually:
 
 ```toml
 [player]
-default = "mpv"        # mpv | vlc
+default = "mpv"            # mpv | vlc | ask | celluloid | iina | syncplay | mpc-hc
+quality = "1080p"          # 1080p | 720p | 480p | best | ask
+audio_lang = "jpn,ja,eng,en"
 fullscreen = true
+auto_next = true
 extra_args = []
 
 [download]
 movies_dir = "~/Movies"
 tv_dir = "~/Movies/TV"
 quality = "1080p"
+parallel_fragments = 3     # yt-dlp --concurrent-fragments
+parallel_downloads = 2     # batch/fzf concurrency
+speed_limit = "unlimited"  # e.g. "2M", "500K", "1.5MB"
 
-[ui]
-theme = "blue"         # one of 17 themes
-poster_scale = 1.0
+[provider]
+primary = "imdb_su"
+fallback_enabled = true
 
 [subtitle]
 enabled = true
-source = "auto"        # auto | provider | yifysubtitles | subsource | opensubtitles
+source = "auto"            # auto | provider | yifysubtitles | subsource | opensubtitles
 default_lang = "en"
 auto_download = false
+languages = ["en", "ar"]   # priority order for auto-pick & player --slang
 
 [opensubtitles]
 enabled = true
-api_key = ""           # app key from opensubtitles.com
+api_key = ""               # app key from opensubtitles.com
 username = ""
 password = ""
 
 [cache]
 enabled = true
 ttl_hours = 24
+
+[ui]
+theme = "blue"             # blue, red, green, purple, cyan, yellow, pink, orange, teal, magenta, lime, coral, lavender, gold, mint, rose, sunset
+poster_scale = 1.0
+show_donation = true
+
+[discord]
+enabled = false
+client_id = ""
+
+[history]
+enabled = true
+max_entries = 50
+
+[updater]
+auto_update = true
+
+[stardima]
+language = "dub"
+include_unknown = false
 ```
 
-Unset keys fall back to their defaults. See
-[`src/cinebox/config.py`](https://github.com/hosam00/cinebox/blob/main/src/cinebox/config.py) for the full configuration
-surface, including history, Discord, download concurrency, and subtitle
-languages.
+> **Security**: OpenSubtitles credentials are stored in plaintext. Never commit or share `config.toml`. Rotate exposed credentials.
 
-### Security
+---
 
-If OpenSubtitles is configured, `config.toml` contains an API key and account
-password in plaintext. The file is created with `0600` permissions and lives
-outside the repository, but it should still be treated as a secret. Never
-commit or share it. Rotate any credential that may have been exposed.
-
-## How it works
+## How It Works
 
 ```text
- IMDb suggestions
+ IMDb suggestions + keyword providers
        │
        ▼
   ┌─────────┐    resolve     ┌─────────────────────────┐
@@ -186,44 +303,38 @@ commit or share it. Rotate any credential that may have been exposed.
     yt-dlp                            mpv / VLC
 ```
 
-1. **Search** — queries IMDb's public suggestion endpoint and merges results
-   from keyword-based providers when available.
-2. **Resolve** — providers turn an IMDb ID into an HLS or MP4 stream URL and
-   return the headers required by the CDN.
-3. **Play** — mpv receives the stream URL and the required `Referer`, `Origin`,
-   and `User-Agent` headers. VLC receives `Referer` and `User-Agent`; VLC 3
-   cannot set a custom `Origin`.
-4. **Download** — the resolved URL is passed to yt-dlp. Subtitles are supplied
-   to the player during playback and are not muxed into downloads.
+1. **Search** — IMDb public suggestions + keyword providers (merged, deduped).
+2. **Resolve** — Provider turns IMDb ID into HLS/MP4 URL + required headers.
+3. **Play** — mpv/VLC receives URL + `Referer`, `Origin`, `User-Agent`. VLC 3 lacks custom `Origin` support.
+4. **Download** — yt-dlp with configured `parallel_fragments`, `speed_limit`, quality selector. Subtitles passed to player, not muxed.
 
-| Provider | Role | Notes |
-| --- | --- | --- |
-| `imdb_su` | Primary | Follows the embed chain to the vaplayer stream API |
-| `vidsrc` | Fallback | Best-effort; browser-gated results are skipped |
-| `multiembed` | Fallback | Best-effort; currently Turnstile-gated |
+---
 
-Providers are tried in priority order and may change or disappear over time.
-Resolution is best-effort by design.
-
-## Project structure
+## Project Structure
 
 ```text
 src/cinebox/
-├── __init__.py       CLI and TUI orchestration
-├── config.py         configuration, paths, defaults
-├── models.py         typed search and stream models
-├── search.py         IMDb search and result merging
+├── __init__.py       CLI, TUI orchestration, playback loop
+├── config.py         configuration, paths, defaults, helpers
+├── models.py         SearchResult, StreamInfo, SubtitleTrack, Episode
+├── search.py         IMDb suggestions + keyword provider merge
 ├── metadata.py       cached IMDb metadata enrichment
-├── player.py         mpv and VLC command construction
-├── downloader.py     yt-dlp wrapper and quality mapping
-├── subtitles.py      keyless subtitle sources and OpenSubtitles
-├── settings.py       TUI settings catalog and editor
-├── history.py        watch history
+├── player.py         PlayerManager (mpv, vlc, celluloid, iina, syncplay, mpc-hc) + MpvTracker
+├── downloader.py     yt-dlp wrapper, chunked HTTP, batch download, progress dashboard
+├── subtitles.py      YIFY, SubSource, OpenSubtitles fetchers + pick_track
+├── settings.py       tabbed settings catalog + editor
+├── history.py        watch history with progress persistence
 ├── favorites.py      saved titles
 ├── discord_rpc.py    optional Rich Presence
-├── providers/        streaming provider chain and discovery
-└── ui/               terminal UI, themes, posters, components
+├── catalog.py        Cinemeta browse (latest/popular/featured/genres)
+├── fzf_mode.py       fast fzf pipeline (Title → Episode → Action)
+├── providers/        legacy provider chain
+├── providers_new/    new manager: fallback chain + health checks
+├── ui/               themes, posters, components, terminal handling
+└── utils.py          http client, logging, retries, stream validation
 ```
+
+---
 
 ## Development
 
@@ -235,13 +346,10 @@ uv run ruff format --check src tests
 uv build
 ```
 
-The test suite is hermetic and does not require network access. CI runs lint,
-format, tests, and builds on Python 3.11 through 3.14.
+Test suite is hermetic (no network). CI runs on Python 3.11–3.14.
 
 <details>
 <summary><strong>Adding a provider</strong></summary>
-
-Create a module under `src/cinebox/providers/`:
 
 ```python
 from cinebox.models import MediaType, StreamInfo
@@ -250,7 +358,7 @@ from cinebox.providers.base import BaseProvider
 
 class ExampleProvider(BaseProvider):
     name = "example"
-    priority = 40  # lower runs first; imdb_su is 10, vidsrc is 20
+    priority = 40  # lower = first; imdb_su=10, vidsrc=20
 
     def resolve(
         self,
@@ -261,54 +369,47 @@ class ExampleProvider(BaseProvider):
     ) -> StreamInfo:
         ...
 ```
-
-No registry edits are required. Concrete `BaseProvider` subclasses are
-discovered automatically. For sources that resolve by keyword instead of IMDb
-ID, subclass `KeywordProvider` in
-[`src/cinebox/providers/keyword.py`](https://github.com/hosam00/cinebox/blob/main/src/cinebox/providers/keyword.py).
-
+No registry edits — subclasses auto-discovered.
 </details>
+
+---
 
 ## Troubleshooting
 
-- **No stream found** — providers can be temporarily unavailable. Retry, try
-  another title, and run `cinebox -v` for debug logs.
-- **VLC does not open the stream** — verify `vlc --version`. VLC 3 cannot send a
-  custom `Origin` header; use mpv if a source requires it.
-- **Downloads fail** — confirm `yt-dlp` and `ffmpeg` are installed and on your
-  `PATH`.
-- **Subtitles are missing** — keyless sources do not cover every title. For
-  OpenSubtitles, set the API key, username, and password under
-  `[opensubtitles]`.
-- **Terminal rendering is broken** — use a terminal at least 80 columns wide.
-  Piped or non-interactive sessions fall back to a numbered menu.
+| Issue | Fix |
+| --- | --- |
+| No stream found | Providers fluctuate. Retry, try another title, `cinebox -v` for logs. |
+| VLC won't open stream | VLC 3 cannot send custom `Origin`. Use mpv. |
+| Downloads fail | Ensure `yt-dlp` and `ffmpeg` are on `PATH`. |
+| Subtitles missing | Keyless sources incomplete. Configure OpenSubtitles. |
+| Terminal rendering broken | Need ≥80 columns. Non-TTY falls back to numbered menus. |
 
-## Contributing
+---
 
-Contributions are welcome. See [CONTRIBUTING.md](https://github.com/hosam00/cinebox/blob/main/CONTRIBUTING.md) for setup and
-pull request expectations. For bug reports, include your OS, player version,
-`cinebox --version`, and relevant `-v` logs with credentials removed.
+## Contributors
 
-## Roadmap
+| | |
+| --- | --- |
+| **@hosam00** | Creator & Lead Developer |
 
-- [x] PyPI release via Trusted Publishing
-- [x] Keyword-search provider interface
-- [x] Automatic provider discovery
-- [ ] fzf integration and fuzzy search over history/favorites
-- [ ] More subtitle sources, including forced subtitles
-- [ ] Per-provider enable/disable and health checks
-- [ ] A full Stardima keyword provider
+Want to contribute? Issues and PRs welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## Disclaimer
-
-For content you have the right to consume. `cinebox` indexes publicly
-accessible streams and hosts no media. Providers and their CDNs may change or
-break at any time. Use at your own risk and respect copyright.
+---
 
 ## License
 
 [MIT](https://github.com/hosam00/cinebox/blob/main/LICENSE)
 
 <div align="center">
-  <sub>Built with Python, Rich, httpx, and yt-dlp.</sub>
+
+**For content you have the right to consume.** `cinebox` indexes publicly accessible streams and hosts no media. Providers and their CDNs may change or break at any time. Use at your own risk and respect copyright.
+
+<br><br>
+
+[![Donate with PayPal](https://img.shields.io/badge/Support%20this%20project-PayPal-00457C?logo=paypal&logoColor=white)](https://paypal.me/HossamGP?locale.x=en_US&country.x=EG)
+
+<br><br>
+
+**Star** • **Report Bug** • **Discussions**
+
 </div>

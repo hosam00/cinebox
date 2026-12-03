@@ -36,7 +36,7 @@ class TestPlayCommand:
             def _movie_flow(self, *args):
                 calls.append("movie")
 
-        monkeypatch.setattr(cine, "CineApp", lambda: FakeApp())
+        monkeypatch.setattr(cine, "CineApp", lambda **kwargs: FakeApp())
         result = CliRunner().invoke(cine.play_cmd, ["tt0903747", "-t", "tv", "-s", "1"])
 
         assert result.exit_code == 0
@@ -59,7 +59,7 @@ class TestPlayCommand:
             def _movie_flow(self, *args):
                 calls.append("movie")
 
-        monkeypatch.setattr(cine, "CineApp", lambda: FakeApp())
+        monkeypatch.setattr(cine, "CineApp", lambda **kwargs: FakeApp())
         result = CliRunner().invoke(
             cine.play_cmd,
             ["tt0903747", "-t", "tv", "-s", "1", "-e", "2"],
@@ -71,26 +71,36 @@ class TestPlayCommand:
 
 class TestDownloadCommand:
     def test_results_menu_quit_does_not_download_last_result(self, monkeypatch):
-        app = SimpleNamespace(
-            _interactive=True,
-            registry=None,
-            _goodbye=lambda: setattr(app, "goodbyed", True),
-            _hard_download=lambda *args: (_ for _ in ()).throw(AssertionError("must not download")),
-        )
-        app.ui = SimpleNamespace(results_menu=lambda results: -1)
-        app._load = lambda *args, **kwargs: [_tv_result()]
-        monkeypatch.setattr(cine, "CineApp", lambda: app)
+        calls = {"goodbyed": False}
+
+        class MockApp:
+            _interactive = True
+            registry = None
+            provider = None
+
+            def __init__(self, **kwargs):
+                self.ui = SimpleNamespace(results_menu=lambda results: -1)
+                self._load = lambda *args, **kwargs: [_tv_result()]
+
+            def _goodbye(self):
+                calls["goodbyed"] = True
+
+            def _hard_download(self, *args):
+                raise AssertionError("must not download")
+
+        monkeypatch.setattr(cine, "CineApp", MockApp)
 
         result = CliRunner().invoke(cine.download_cmd, ["breaking bad"])
 
         assert result.exit_code == 0
-        assert getattr(app, "goodbyed", False) is True
+        assert calls["goodbyed"] is True
 
 
 def test_run_search_reports_network_errors_without_raising(capsys):
     class FakeApp:
         _interactive = False
         registry = None
+        provider = None
 
         def _load(self, *args, **kwargs):
             raise RuntimeError("network down")

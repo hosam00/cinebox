@@ -108,3 +108,41 @@ def test_play_reports_vlc_input_failure_despite_zero_exit(monkeypatch):
     )
     with pytest.raises(RuntimeError, match="could not open the stream"):
         play(StreamInfo(url="https://cdn/x.m3u8", provider="fake"), player="vlc")
+
+
+def test_build_mpv_cmd_honours_subtitle_language_preference():
+    stream = StreamInfo(url="https://cdn/x.m3u8", provider="imdb_su")
+    cmd = build_mpv_cmd(stream, subtitle_langs="ar,en")
+    assert "--slang=ar,en" in cmd
+
+
+def test_build_vlc_cmd_honours_subtitle_language_preference():
+    stream = StreamInfo(url="https://cdn/x.m3u8", provider="imdb_su")
+    cmd = build_vlc_cmd(stream, subtitle_langs="ar,en")
+    assert "--sub-language=ar,en" in cmd
+
+
+def test_player_manager_forwards_subtitle_languages(monkeypatch):
+    from cinebox.player import PlayerManager
+
+    manager = PlayerManager()
+    monkeypatch.setattr(manager, "get_available_players", lambda: {"MPV": "mpv"})
+    captured: dict[str, object] = {}
+
+    def fake_mpv(*args, **kwargs):
+        captured.update(kwargs)
+        return {"time_pos": 1.0, "duration": 10.0, "percent": 10.0, "completed": False}
+
+    monkeypatch.setattr(manager, "_play_mpv", fake_mpv)
+
+    state = manager.play(
+        "https://cdn/x.m3u8",
+        "Title",
+        player_type="mpv",
+        subtitle_langs="ar,en",
+        subtitles_enabled=False,
+    )
+
+    assert captured["subtitle_langs"] == "ar,en"
+    assert captured["subtitles_enabled"] is False
+    assert state["time_pos"] == 1.0

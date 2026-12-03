@@ -55,6 +55,21 @@ class TestHistory:
         history.remove("tt001", season=1, episode=1)
         assert len(history.list()) == 1
 
+    def test_progress_for_show_groups_by_episode(self, history):
+        history.add({"imdb_id": "tt001", "title": "Show", "season": 1, "episode": 1})
+        history.add({"imdb_id": "tt001", "title": "Show", "season": 1, "episode": 2})
+        history.add({"imdb_id": "tt001", "title": "Show", "season": 2, "episode": 1})
+        history.update_progress("tt001", 1, 1, {"percent": 100, "time_pos": 120, "duration": 120})
+        history.update_progress("tt001", 1, 2, {"percent": 42.5, "time_pos": 20, "duration": 50})
+
+        progress = history.progress_for_show("tt001", 1)
+
+        assert sorted(progress) == [1, 2]
+        assert progress[1]["percent"] == 100.0
+        assert progress[1]["time_pos"] == 120.0
+        assert progress[2]["percent"] == 42.5
+        assert progress[2]["last_watched"] > 0
+
     def test_list_sorted_by_recency(self, history):
         history.add({"imdb_id": "tt001", "title": "Alpha"})
         history.add({"imdb_id": "tt002", "title": "Beta"})

@@ -2,25 +2,41 @@
 
 from __future__ import annotations
 
+import os
 import sys
+import time
+from typing import Any
 
 import click
 from rich.align import Align
+from rich.box import HEAVY
+from rich.panel import Panel
+from rich.text import Text
 
-from .config import cache_dir, ensure_config, get
+from . import catalog
+from .config import (
+    cache_dir,
+    configured_provider_id,
+    configured_quality,
+    ensure_config,
+    get,
+    set_config,
+    subtitle_preference,
+)
 from .discord_rpc import DiscordRPCManager
 from .downloader import (
     download_stream,
     episode_filename,
     format_selector_for_height,
+    movie_filename,
     resolution_height,
+    season_directory,
 )
 from .favorites import FavoritesManager
 from .history import HistoryManager
 from .models import MediaType, SearchResult, StreamInfo, SubtitleTrack
-from .player import play, player_exists
-from .providers import ResolutionError, build_registry
-from .providers.imdb_su import ImdbSuProvider
+from .player import player_exists
+from .providers_new import ProviderManager, ResolutionError
 from .search import search_all
 from .subtitles import (
     download_subtitle,
@@ -29,7 +45,7 @@ from .subtitles import (
     fetch_yify,
     pick_track,
 )
-from .ui import UIManager
+from .ui import UIManager, themes
 from .ui.art import get_goodbye_renderable
 from .ui.components import QUIT as UI_QUIT
 from .utils import Log, sanitize_filename
@@ -44,13 +60,42 @@ def _parse_media_type(raw: str) -> MediaType | None:
 
 
 def _prompt_player() -> str:
-    p = get("player", "default", "mpv")
-    if not player_exists(p):
-        for fallback in ("mpv", "vlc"):
-            if player_exists(fallback):
-                Log.warn(f"Configured player '{p}' not found, falling back to '{fallback}'.")
-                return fallback
-    return p
+    """Return the player to launch, probing what is actually installed.
+
+    ``player.default = ask`` defers to the interactive picker in
+    :class:`PlayerManager`. A configured player that is missing falls back to
+    the first detected player instead of failing at launch time.
+    """
+    from .player import PlayerManager
+
+    configured = str(get("player", "default", "mpv") or "mpv").strip()
+    if configured.lower() == "ask":
+        return "ask"
+
+    available = PlayerManager().get_available_players()
+    detected = {name.lower() for name in available}
+    if configured.lower() in detected or player_exists(configured) or os.path.exists(configured):
+        return configured
+
+    if available:
+        fallback = "MPV" if "MPV" in available else next(iter(available))
+        Log.warn(f"Configured player '{configured}' not found, falling back to '{fallback}'.")
+        return fallback.lower()
+    return configured
+
+
+def _subtitle_rank(track: SubtitleTrack, languages: list[str]) -> int:
+    """Rank a track by the configured subtitle language order."""
+    code = (track.code or track.lang or "").strip().lower()
+    if not code:
+        return len(languages)
+    for index, language in enumerate(languages):
+        wanted = language.strip().lower()
+        if not wanted:
+            continue
+        if code == wanted or code.startswith(wanted) or wanted.startswith(code):
+            return index
+    return len(languages)
 
 
 def _unique_labels(labels: list[str]) -> list[str]:
@@ -83,17 +128,36 @@ def _favorite_label(entry: dict) -> str:
 class CineApp:
     """Drives the TUI through search → select → play/download flows."""
 
-    def __init__(self, verbose: bool | None = None) -> None:
+    def __init__(
+        self,
+        verbose: bool | None = None,
+        provider_id: str | None = None,
+        quality_override: str | None = None,
+        media_type_filter: MediaType | None = None,
+        **kwargs: Any,
+    ) -> None:
         if verbose is not None:
             Log.verbose = verbose
         self.ui = UIManager()
         self.history = HistoryManager()
         self.favorites = FavoritesManager()
         self.rpc = DiscordRPCManager()
-        self.registry = build_registry()
+        self.quality_override = quality_override
+        self.media_type_filter = media_type_filter
+        self.provider_override = provider_id
+        self.last_state: dict[str, Any] = {}
+
+        active_provider_id = provider_id or configured_provider_id()
+        self.provider = ProviderManager.get_provider(active_provider_id)
+        ProviderManager.set_active_provider(active_provider_id)
         self._interactive = self.ui.comfortable_tui() and sys.stdin.isatty() and sys.stdout.isatty()
 
     # -- entry points ------------------------------------------------------
+
+    def run_direct_query(self, query: str) -> int:
+        """Immediately search and enter the selection/play flow."""
+        self.run_search(query, self.media_type_filter)
+        return 0
 
     def run_menu(self) -> None:
         """Bare `cinebox` opens the home screen menu."""
@@ -104,18 +168,59 @@ class CineApp:
             )
             return
         while True:
-            self.ui.show_banner(
-                "H: History | F: Favorites | S: Settings | Q: Quit    |    Type to search"
-            )
+            # Sync provider from settings, keeping an explicit -p override
+            # for the whole session.
+            active_provider_id = self.provider_override or configured_provider_id()
+            self.provider = ProviderManager.get_provider(active_provider_id)
+            ProviderManager.set_active_provider(active_provider_id)
+
+            # Check version info for update notification
+            from .updater import get_version_status
+
+            version_info = get_version_status()
+
             try:
-                query = self.ui.render_main_menu("", "")
+                action, payload = self.ui.render_home_screen(
+                    self.provider,
+                    version_info=version_info,
+                )
             except (KeyboardInterrupt, EOFError):
                 self._goodbye()
                 return
-            action = self._menu_command(query)
+
             if action == "quit":
                 self._goodbye()
                 return
+            elif action == "search":
+                self.run_search(payload)
+            elif action == "latest":
+                self.browse("latest", MediaType.TV)
+            elif action == "movies":
+                self.browse("movies", MediaType.MOVIE)
+            elif action == "popular":
+                self.browse("popular")
+            elif action == "featured":
+                self.browse("featured")
+            elif action == "genres":
+                self.browse_genres()
+            elif action == "history":
+                self.history_menu()
+            elif action == "favorites":
+                self.favorites_menu()
+            elif action == "provider":
+                self._switch_provider()
+            elif action == "settings":
+                self.settings_menu()
+            elif action == "changelog":
+                from .changelog import render_changelog_popup
+
+                render_changelog_popup(self.ui.console, force=True)
+            elif action == "donate":
+                import webbrowser
+
+                webbrowser.open("https://paypal.me/HossamGP?locale.x=en_US&country.x=EG")
+            else:
+                self._message("Unknown action", f"Action '{action}' not implemented", "error")
 
     def _menu_command(self, query: str) -> str | None:
         q = query.strip().lower()
@@ -137,7 +242,7 @@ class CineApp:
         """Search, browse results, then route into the play/download flow."""
         try:
             results = self._load(
-                f"Searching '{query}'…", search_all, query, media_type, self.registry
+                f"Searching '{query}'…", search_all, query, media_type, self.provider
             )
         except (KeyboardInterrupt, EOFError):
             return
@@ -155,12 +260,7 @@ class CineApp:
             return
 
         def toggle_favorite(result: SearchResult) -> None:
-            if self.favorites.has(result.imdb_id):
-                self.favorites.remove(result.imdb_id)
-                self._message("Favorites", "Removed from favorites.", "info")
-            else:
-                self.favorites.add(result)
-                self._message("Favorites", "Added to favorites.", "success")
+            self._toggle_favorite(result)
 
         if not self._interactive:
             pick = self._fallback_numbered(
@@ -187,6 +287,98 @@ class CineApp:
             if not keep:
                 return
 
+    def _toggle_favorite(self, result: SearchResult) -> None:
+        if self.favorites.has(result.imdb_id):
+            self.favorites.remove(result.imdb_id)
+            self._message("Favorites", "Removed from favorites.", "info")
+        else:
+            self.favorites.add(result)
+            self._message("Favorites", "Added to favorites.", "success")
+
+    def browse(
+        self,
+        kind: str,
+        media_type: MediaType | None = None,
+        genre: str | None = None,
+        label: str | None = None,
+    ) -> None:
+        """Browse a Cinemeta catalog, with L to load the next page."""
+        title = label or catalog.CATALOGS.get(kind, ("", kind.title()))[1]
+        page = 0
+        try:
+            results = self._load(
+                f"Loading {title}…",
+                catalog.fetch_browse,
+                kind,
+                media_type,
+                0,
+                genre,
+            )
+        except (KeyboardInterrupt, EOFError):
+            return
+        except Exception as e:  # noqa: BLE001 - user-facing
+            self._message("Catalog unavailable", str(e), "error")
+            return
+        if not results:
+            self._message(title, "No titles returned.", "info")
+            return
+
+        seen = {result.imdb_id for result in results}
+
+        def load_more() -> list[SearchResult]:
+            nonlocal page
+            page += 1
+            try:
+                more = catalog.fetch_browse(kind, media_type, page, genre)
+            except Exception as e:  # noqa: BLE001 - keep the current page usable
+                self._message("Load more failed", str(e), "error")
+                return []
+            fresh = [result for result in more if result.imdb_id not in seen]
+            seen.update(result.imdb_id for result in fresh)
+            return fresh
+
+        while True:
+            try:
+                selected = self.ui.results_menu(
+                    results,
+                    on_favorite=self._toggle_favorite,
+                    on_load_more=load_more,
+                )
+            except (KeyboardInterrupt, EOFError):
+                return
+            if selected is None:
+                return
+            if selected == -1:
+                self._goodbye()
+                raise SystemExit(0)
+            keep = self._handle_result(results[selected], intent="play")
+            if not keep:
+                return
+
+    def browse_genres(self) -> None:
+        """Pick a genre and media type, then browse that catalog."""
+        index = self.ui.generic_menu(catalog.GENRES, "Genres")
+        if index is None:
+            return
+        if index == -1:
+            self._goodbye()
+            raise SystemExit(0)
+        genre = catalog.GENRES[index]
+
+        types = [
+            ("Movies", MediaType.MOVIE),
+            ("Series", MediaType.TV),
+            ("Both", None),
+        ]
+        type_index = self.ui.generic_menu([name for name, _ in types], f"Genre: {genre}")
+        if type_index is None:
+            return
+        if type_index == -1:
+            self._goodbye()
+            raise SystemExit(0)
+        media_type = types[type_index][1]
+        self.browse("genre", media_type, genre=genre, label=f"{genre}")
+
     # -- TV / movie flows --------------------------------------------------
 
     def _handle_result(self, chosen: SearchResult, intent: str) -> bool:
@@ -205,7 +397,7 @@ class CineApp:
         try:
             stream = self._load(
                 f"Resolving '{chosen.title}'…",
-                self.registry.resolve,
+                ProviderManager.resolve_with_fallback,
                 chosen.imdb_id,
                 MediaType.MOVIE,
                 None,
@@ -214,7 +406,12 @@ class CineApp:
         except Exception as e:  # noqa: BLE001 - user-facing
             self._resolution_failure(e, "No stream")
             return True
-        result = self._quality_and_act(stream, chosen, None, None, intent)
+        try:
+            result = self._quality_and_act(stream, chosen, None, None, intent)
+        finally:
+            # Release local HLS proxy servers/temp .m3u8 files even if the
+            # user backs out of the quality picker.
+            stream.cleanup()
         if result is None:
             return True
         action, acted = result
@@ -270,12 +467,19 @@ class CineApp:
             self._play_watched_episode(chosen, season, int(pick[1:]), episodes)
             return True
 
+        progress = self.history.progress_for_show(chosen.imdb_id, season)
+        last_watched = max(
+            (ep for ep, data in progress.items() if data.get("last_watched")),
+            default=None,
+            key=lambda ep: progress[ep]["last_watched"],
+        )
         while True:
             try:
                 choice = self.ui.episode_menu(
                     episodes,
                     f"{chosen.title} — Season {season}",
-                    subtitle="↑↓ Navigate | ENTER Play | SPACE Mark | D Download | b Back",
+                    progress=progress,
+                    last_watched=last_watched,
                 )
             except (KeyboardInterrupt, EOFError):
                 return True
@@ -307,6 +511,8 @@ class CineApp:
         Mirrors ani-cli-arabic's ``handle_episode_selection`` inner loop:
         navigation is index-based over the episode list; Next at the last
         episode and Previous at the first show an info message and return.
+
+        Implements binge loop: auto-next after 3s countdown if episode completed (>= 85%).
         """
         if episodes is None:
             try:
@@ -330,26 +536,64 @@ class CineApp:
                 "error",
             )
             return
+
         while True:
+            next_ep = episodes[idx]
+            # Keep Discord presence in sync as the binge loop advances.
+            self.rpc.update_status(
+                chosen.title,
+                chosen.media_type.value,
+                f"S{season:02d}E{next_ep:02d}",
+            )
             try:
                 stream = self._load(
-                    f"Resolving S{season:02d}E{episodes[idx]:02d}…",
-                    self.registry.resolve,
+                    f"Resolving S{season:02d}E{next_ep:02d}…",
+                    ProviderManager.resolve_with_fallback,
                     chosen.imdb_id,
                     MediaType.TV,
                     season,
-                    episodes[idx],
+                    next_ep,
                 )
             except Exception as e:  # noqa: BLE001 - user-facing
                 self._resolution_failure(e, "No stream")
                 return
-            result = self._quality_and_act(stream, chosen, season, episodes[idx], "play")
+            self.last_state = {}
+            try:
+                result = self._quality_and_act(stream, chosen, season, next_ep, "play")
+            finally:
+                stream.cleanup()
             if result is None:
                 return
             action, acted = result
             if not self._interactive or action != "watch" or not acted:
                 return
-            option = self.ui.post_watch_menu()
+
+            # Check if episode was completed (>= 85%) for auto-next
+            completed = bool(self.last_state.get("completed", False))
+            percent = float(self.last_state.get("percent", 0) or 0)
+            auto_next = bool(get("player", "auto_next", True))
+
+            # Auto-next if completed and not the last episode
+            if auto_next and (completed or percent >= 85):
+                if idx + 1 < len(episodes):
+                    # 3-second countdown for auto-next
+                    self._auto_next_countdown(chosen.title, season, episodes[idx + 1])
+                    idx += 1
+                    continue
+                else:
+                    self._message("Info", "No more episodes!", "info")
+                    return
+
+            # Not completed or last episode - show post-watch menu
+            option = self.ui.post_watch_menu(
+                [
+                    "Next Episode",
+                    "Replay",
+                    "Previous Episode",
+                    "Download",
+                    "Back to List",
+                ]
+            )
             if option == "Next Episode":
                 if idx + 1 < len(episodes):
                     idx += 1
@@ -364,10 +608,31 @@ class CineApp:
                 return
             if option == "Replay":
                 continue
+            if option == "Download":
+                self._download_episodes(chosen, season, [next_ep])
+                continue
             if option == "Quit":
                 self._goodbye()
                 raise SystemExit(0)
             return  # Back to List
+
+    def _auto_next_countdown(self, title: str, season: int, next_ep: int) -> None:
+        """Display 3-second countdown before auto-playing next episode."""
+        for i in range(3, 0, -1):
+            self.ui.clear()
+            content = Text(justify="center")
+            content.append(f"Auto-playing next episode in {i}…\n\n", style="bold cyan")
+            content.append(f"{title}\n", style="bold yellow")
+            content.append(f"Season {season:02d} Episode {next_ep:02d}", style="white")
+            panel = Panel(
+                Align.center(content, vertical="middle"),
+                title=Text("Next Episode", style="bold cyan"),
+                box=HEAVY,
+                border_style=themes.COLOR_BORDER,
+                padding=(2, 4),
+            )
+            self.ui.print(Align.center(panel, vertical="middle", height=self.ui.console.height))
+            time.sleep(1)
 
     # -- quality / act -----------------------------------------------------
 
@@ -389,28 +654,68 @@ class CineApp:
         label = chosen.title
         if season is not None:
             label += f" — S{season:02d}E{episode:02d}"
+
         action: str
-        if not self._interactive:
-            picked_idx = -1
-            picked = None
+        picked_idx: int | None = None
+
+        # 1. Explicit -q/--quality override: never prompt, even when the
+        # provider labels variants as "1920x800 (4.5 Mbps)".
+        if self.quality_override:
+            picked_idx = self._quality_index(qualities, self.quality_override)
             action = "watch" if intent == "play" else "download"
+        # 2. No explicit override: honour the saved playback/download
+        #    preference. "ask" keeps the quality picker for interactive runs.
         else:
-            try:
-                picked = self.ui.quality_menu(qualities, f"{label} — Quality")
-            except (KeyboardInterrupt, EOFError):
-                return
-            if picked is None:
-                return
-            if picked[1] == "quit":
-                self._goodbye()
-                raise SystemExit(0)
-            picked_idx, action = picked
-        if picked_idx is not None and picked:
-            quality_label = qualities[picked_idx]
-        else:
-            quality_label = qualities[-1]
+            configured = configured_quality(intent)
+            if configured.strip().lower() != "ask":
+                picked_idx = self._quality_index(qualities, configured)
+                action = "watch" if intent == "play" else "download"
+            elif not self._interactive:
+                picked_idx = self._quality_index(qualities, "best")
+                action = "watch" if intent == "play" else "download"
+            else:
+                try:
+                    picked = self.ui.quality_menu(qualities, f"{label} — Quality")
+                except (KeyboardInterrupt, EOFError):
+                    return None
+                if picked is None:
+                    return None
+                if picked[1] == "quit":
+                    self._goodbye()
+                    raise SystemExit(0)
+                picked_idx, action = picked
+
+        quality_label = qualities[picked_idx] if picked_idx is not None else qualities[0]
         acted = self._act(stream, chosen, quality_label, season, episode, action)
         return action, acted
+
+    @staticmethod
+    def _quality_index(qualities: list[str], requested: str) -> int:
+        """Pick the variant matching *requested* by resolution bucket."""
+        if not qualities:
+            return 0
+
+        def bucket(height: int) -> int:
+            for size in (480, 720, 1080, 2160):
+                if height <= size:
+                    return size
+            return 2160
+
+        heights = [resolution_height(q) for q in qualities]
+        target = str(requested or "").strip().lower()
+        if target == "best":
+            return max(range(len(qualities)), key=lambda i: heights[i])
+
+        if target.endswith("p") and target[:-1].isdigit():
+            target_height = int(target[:-1])
+        else:
+            target_height = resolution_height(target)
+
+        target_bucket = bucket(target_height)
+        below = [i for i, h in enumerate(heights) if bucket(h) <= target_bucket]
+        if below:
+            return max(below, key=lambda i: heights[i])
+        return min(range(len(qualities)), key=lambda i: heights[i])
 
     def _act(
         self,
@@ -422,18 +727,21 @@ class CineApp:
         action: str,
     ) -> bool:
         if action == "download":
-            out = get("download", "tv_dir" if season is not None else "movies_dir", "~/Movies")
-            if season is not None:
-                filename = episode_filename(chosen.title, season, episode)
-            else:
-                filename = None
             height = resolution_height(quality_label)
+            if season is not None:
+                out = season_directory(
+                    get("download", "tv_dir", "~/Movies/TV"), chosen.title, season
+                )
+                filename = episode_filename(chosen.title, season, episode, quality_label)
+            else:
+                out = get("download", "movies_dir", "~/Movies")
+                filename = movie_filename(chosen.title, chosen.year, quality_label)
             try:
                 path = self._load(
                     f"Downloading {quality_label}…",
                     download_stream,
                     stream,
-                    out,
+                    str(out),
                     quality_label,
                     filename,
                     format_selector_for_height(height),
@@ -442,28 +750,68 @@ class CineApp:
             except Exception as e:  # noqa: BLE001 - user-facing
                 self._message("Download failed", str(e), "error")
                 return False
+            finally:
+                stream.cleanup()
             return True
+
+        # Read resume progress before recording the new history entry so the
+        # saved position is not overwritten by ``history.add``.
+        progress = self.history.get_progress(chosen.imdb_id, season, episode)
+        percent = float(progress.get("percent", 0.0) or 0.0)
+        start_time = 0.0
+        if 5.0 <= percent < 85.0:
+            start_time = float(progress.get("time_pos", 0.0) or 0.0)
+            Log.info(f"Resuming from {int(start_time // 60)}m {int(start_time % 60)}s ({percent}%)")
+
         self._record_history(chosen, season, episode, stream)
         subtitle_file = self._fetch_subtitle(stream, chosen, season, episode)
         player = _prompt_player()
         title = chosen.title
         detail = f"• S{season:02d}E{episode:02d} •" if season is not None else ""
+
         try:
             self.ui.now_playing(title, detail, quality_label)
-            returncode = play(
-                stream,
-                player=player,
-                subtitle_file=subtitle_file,
-                fullscreen=bool(get("player", "fullscreen", True)),
-                extra_args=list(get("player", "extra_args", []) or []),
+            from .player import PlayerManager
+
+            player_mgr = PlayerManager(rpc_manager=self.rpc, console=self.ui.console)
+            state = (
+                player_mgr.play(
+                    url=stream.url,
+                    title=stream.title or chosen.title,
+                    player_type=player,
+                    start_time=start_time,
+                    headers=stream.get_headers(),
+                    fullscreen=bool(get("player", "fullscreen", True)),
+                    audio_lang=get("player", "audio_lang", "jpn,ja,eng,en") or None,
+                    subtitle_langs=subtitle_preference(),
+                    subtitles_enabled=bool(get("subtitle", "enabled", True)),
+                    subtitle_file=subtitle_file,
+                )
+                or {}
             )
+
+            self.last_state = state
+            # Every player returns an all-zero state when it could not launch
+            # or exited immediately. Do not mark that as watched and do not
+            # show the post-watch menu.
+            if not any(
+                float(state.get(field, 0) or 0) for field in ("time_pos", "duration", "percent")
+            ):
+                self._message(
+                    "Playback error",
+                    "Player exited without reporting playback progress.",
+                    "error",
+                )
+                return False
+
+            self.history.update_progress(chosen.imdb_id, season, episode, state)
+            return True
         except Exception as e:  # noqa: BLE001 - user-facing
             self._message("Playback error", str(e), "error")
             return False
-        if returncode != 0:
-            self._message("Playback error", f"{player} exited with code {returncode}.", "error")
-            return False
-        return True
+        finally:
+            # Local HLS proxy servers and temp .m3u8 files must never leak.
+            stream.cleanup()
 
     def _download_one(
         self, chosen: SearchResult, season: int | None, episode: int | None, quality: str
@@ -473,7 +821,7 @@ class CineApp:
         try:
             stream = self._load(
                 f"Resolving {mtype.value}…",
-                self.registry.resolve,
+                ProviderManager.resolve_with_fallback,
                 chosen.imdb_id,
                 mtype,
                 season,
@@ -482,14 +830,18 @@ class CineApp:
         except Exception as e:  # noqa: BLE001 - user-facing
             self._resolution_failure(e, "No stream")
             return
-        out = get("download", "tv_dir" if season is not None else "movies_dir", "~/Movies")
-        filename = episode_filename(chosen.title, season, episode) if season is not None else None
+        if season is not None:
+            out = season_directory(get("download", "tv_dir", "~/Movies/TV"), chosen.title, season)
+            filename = episode_filename(chosen.title, season, episode, quality)
+        else:
+            out = get("download", "movies_dir", "~/Movies")
+            filename = movie_filename(chosen.title, chosen.year, quality)
         try:
             path = self._load(
                 f"Downloading ({quality})…",
                 download_stream,
                 stream,
-                out,
+                str(out),
                 quality,
                 filename,
             )
@@ -497,6 +849,8 @@ class CineApp:
             self._message("Done", f"Saved to {path}", "success")
         except Exception as e:  # noqa: BLE001 - user-facing
             self._message("Download failed", str(e), "error")
+        finally:
+            stream.cleanup()
 
     @staticmethod
     def _marked_episode_numbers(episodes: list[int], marked: tuple[int, ...]) -> list[int]:
@@ -510,7 +864,7 @@ class CineApp:
             try:
                 stream = self._load(
                     f"Resolving S{season:02d}E{ep:02d}…",
-                    self.registry.resolve,
+                    ProviderManager.resolve_with_fallback,
                     chosen.imdb_id,
                     MediaType.TV,
                     season,
@@ -519,13 +873,13 @@ class CineApp:
             except Exception as e:  # noqa: BLE001 - user-facing
                 self._resolution_failure(e, f"No stream S{season:02d}E{ep:02d}")
                 continue
-            filename = episode_filename(chosen.title, season, ep)
+            filename = episode_filename(chosen.title, season, ep, quality)
             try:
                 path = self._load(
                     f"Downloading S{season:02d}E{ep:02d}…",
                     download_stream,
                     stream,
-                    out,
+                    str(season_directory(out, chosen.title, season)),
                     quality,
                     filename,
                 )
@@ -533,49 +887,85 @@ class CineApp:
                 Log.info(f"Saved: {path}")
             except Exception as e:  # noqa: BLE001 - user-facing
                 self._message("Download failed", f"S{season:02d}E{ep:02d}: {e}", "error")
+            finally:
+                stream.cleanup()
 
     # -- sub-menus ---------------------------------------------------------
 
     def history_menu(self) -> None:
-        entries = self.history.list()
-        if not entries:
-            self._message("History", "Nothing watched yet.", "info")
-            return
-        labels = _unique_labels([self._history_label(e) for e in entries])
-        pick = self._pick(labels, "History")
-        if pick is None:
-            return
-        i = labels.index(pick)
-        result = self._entry_to_result(entries[i])
-        if result is not None:
-            self._handle_result(result, intent="play")
-
-    def favorites_menu(self) -> None:
-        entries = self.favorites.list()
-        if not entries:
-            self._message("Favorites", "No favorites yet (press F while browsing).", "info")
-            return
-        labels = _unique_labels([_favorite_label(e) for e in entries])
-        pick = self._pick(labels, "Favorites")
-        if pick is None:
-            return
-        i = labels.index(pick)
-        result = self.favorites.to_search_result(entries[i])
-        if result is not None:
-            self._handle_result(result, intent="play")
-
-    def settings_menu(self) -> None:
-        from .settings import SettingsEditor, all_settings  # noqa: PLC0415
-
-        editor = SettingsEditor(self.ui)
         while True:
-            pick = self.ui.settings_menu(all_settings())
-            if pick is None:
+            entries = self.history.list()
+            if not entries:
+                self._message("History", "Nothing watched yet.", "info")
                 return
-            if pick == -1:
+            try:
+                choice = self.ui.history_menu(entries)
+            except (KeyboardInterrupt, EOFError):
+                return
+            if choice is None:
+                return
+            index, action = choice
+            if action == "quit":
                 self._goodbye()
                 raise SystemExit(0)
-            editor.edit(pick)
+            entry = entries[index]
+            if action == "remove":
+                self.history.remove(
+                    entry.get("imdb_id", ""), entry.get("season"), entry.get("episode")
+                )
+                continue
+            result = self._entry_to_result(entry)
+            if result is None:
+                continue
+            if action == "episodes":
+                self._handle_result(result, intent="play")
+                continue
+            season = entry.get("season")
+            episode = entry.get("episode")
+            if result.media_type is MediaType.TV and season is not None and episode is not None:
+                self._play_watched_episode(result, int(season), int(episode))
+            else:
+                self._movie_flow(result, intent="play")
+
+    def favorites_menu(self) -> None:
+        while True:
+            entries = self.favorites.list()
+            if not entries:
+                self._message("Favorites", "No favorites yet (press F while browsing).", "info")
+                return
+            try:
+                choice = self.ui.favorites_menu(entries)
+            except (KeyboardInterrupt, EOFError):
+                return
+            if choice is None:
+                return
+            index, action = choice
+            if action == "quit":
+                self._goodbye()
+                raise SystemExit(0)
+            entry = entries[index]
+            if action == "remove":
+                self.favorites.remove(entry.get("imdb_id", ""))
+                continue
+            result = self.favorites.to_search_result(entry)
+            if result is not None:
+                self._handle_result(result, intent="play")
+
+    def settings_menu(self) -> None:
+        from .settings import SettingsEditor, settings_groups  # noqa: PLC0415
+
+        editor = SettingsEditor(self.ui)
+        tab = 0
+        row = 0
+        while True:
+            choice = self.ui.settings_menu(settings_groups(), tab=tab, row=row)
+            if choice.action == "back":
+                return
+            if choice.action == "quit":
+                self._goodbye()
+                raise SystemExit(0)
+            tab, row = choice.tab, choice.row
+            editor.edit(choice.edit_id)
 
     def _hard_download(self, chosen: SearchResult, quality: str) -> None:
         """Direct download path used by the `download` command.
@@ -606,10 +996,17 @@ class CineApp:
                 self._message("No episodes", f"No episodes for season {season}.", "error")
                 return
             if self._interactive:
+                progress = self.history.progress_for_show(chosen.imdb_id, season)
+                last_watched = max(
+                    (ep for ep, data in progress.items() if data.get("last_watched")),
+                    default=None,
+                    key=lambda ep: progress[ep]["last_watched"],
+                )
                 choice = self.ui.episode_menu(
                     episodes,
                     f"{chosen.title} — Season {season}",
-                    subtitle="↑↓ Navigate | SPACE Mark | D Download | b Back",
+                    progress=progress,
+                    last_watched=last_watched,
                 )
                 if choice is None or choice.action == "back":
                     return
@@ -642,6 +1039,12 @@ class CineApp:
         return base
 
     def _episode_map(self, imdb_id: str) -> dict[str, list[str]]:
+        # Use the active provider's episode map
+        if hasattr(self.provider, "get_episode_map"):
+            return self.provider.get_episode_map(imdb_id)
+        # Fallback to imdb_su if provider doesn't support it
+        from .providers_new.imdb_su import ImdbSuProvider
+
         return ImdbSuProvider.episode_map(imdb_id)
 
     def _load(self, message: str, func, *args):
@@ -693,6 +1096,18 @@ class CineApp:
             idx = int(raw) - 1
             if 0 <= idx < len(items):
                 return items[idx]
+
+    def _switch_provider(self) -> None:
+        """Switch the active provider."""
+        providers = ProviderManager.list_providers()
+        current_id = ProviderManager.get_active_provider_id()
+        selected = self.ui.provider_selection_menu(providers, current_id)
+        if selected:
+            set_config("provider", "primary", selected)
+            self.provider_override = None
+            self.provider = ProviderManager.get_provider(selected)
+            ProviderManager.set_active_provider(selected)
+            self._message("Provider", f"Switched to {self.provider.name}", "success")
 
     def _record_history(self, chosen: SearchResult, season, episode, stream: StreamInfo) -> None:
         is_tv = chosen.media_type is MediaType.TV
@@ -790,6 +1205,9 @@ class CineApp:
                 seen.add((t.code, t.url))
         if not tracks:
             return None
+        # Put the configured language order first so the automatic pick and
+        # the subtitle picker both default to the saved preference.
+        tracks.sort(key=lambda track: _subtitle_rank(track, langs))
         if not self._interactive or get("subtitle", "auto_download", False) or len(tracks) == 1:
             track = pick_track(tracks, lang)
         else:
@@ -829,16 +1247,107 @@ class CineApp:
 # -- click CLI ---------------------------------------------------------------
 
 
-@click.group(invoke_without_command=True)
+class CineboxCLI(click.Group):
+    """Group that treats unknown first arguments as a direct search query.
+
+    ``cinebox "Breaking Bad"`` must not fail with "No such command"; known
+    subcommands (``search``/``play``/``download``) still resolve normally.
+    """
+
+    def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        rest = super().parse_args(ctx, args)
+        protected = ctx._protected_args
+        if protected and protected[0] not in self.commands:
+            # Not a subcommand: keep every token as the direct search query.
+            ctx.args = [*protected, *ctx.args]
+            ctx._protected_args = []
+        return rest
+
+
+@click.group(
+    cls=CineboxCLI,
+    invoke_without_command=True,
+    context_settings={"ignore_unknown_options": True, "allow_extra_args": True},
+)
 @click.version_option(package_name="cinebox")
 @click.option("--verbose", "-v", is_flag=True, help="Enable debug logging.")
+@click.option("--update", is_flag=True, help="Check for and install updates.")
+@click.option("--no-update", is_flag=True, help="Skip automatic update check on startup.")
+@click.option("--provider", "-p", help="Override active provider for this session.")
+@click.option("--quality", "-q", help="Override default quality (1080p, 720p, etc.).")
+@click.option("--interactive-fzf", "-i", is_flag=True, help="Use fzf for rapid selection.")
+@click.option(
+    "--type",
+    "-t",
+    "media_type",
+    type=click.Choice(["movie", "tv", "both"]),
+    default="both",
+    help="Restrict direct searches to movies or TV.",
+)
 @click.pass_context
-def main(ctx: click.Context, verbose: bool) -> None:
-    """cinebox: Search, stream, download movies and TV shows."""
+def main(
+    ctx: click.Context,
+    verbose: bool,
+    update: bool,
+    no_update: bool,
+    provider: str | None,
+    quality: str | None,
+    interactive_fzf: bool,
+    media_type: str,
+) -> None:
+    """cinebox: Search, stream, and download movies and TV shows."""
     Log.verbose = verbose
     ensure_config()
-    if ctx.invoked_subcommand is None:
-        CineApp(verbose=verbose).run_menu()
+
+    # 1. Startup Pipeline: Handle explicit or automatic updates
+    if update:
+        from .updater import check_for_updates, restart_application
+
+        if check_for_updates(interactive=True, force=True):
+            # Replacement installed: relaunch into the new build.
+            restart_application()
+        ctx.exit(0)
+
+    if not no_update and get("updater", "auto_update", True):
+        try:
+            from .updater import perform_auto_update, restart_application
+
+            if perform_auto_update():
+                # Update applied: replace this process with the new build.
+                restart_application()
+                ctx.exit(0)
+        except Exception:
+            pass  # Silently skip auto-update failures
+
+    # 2. Skip if a subcommand is explicitly invoked
+    if ctx.invoked_subcommand is not None:
+        return
+
+    # 3. Handle Interactive FZF mode (-i)
+    if interactive_fzf:
+        try:
+            from .fzf_mode import run_fzf_mode
+
+            query = " ".join(ctx.args) if ctx.args else None
+            run_fzf_mode(initial_query=query, provider_id=provider, quality=quality)
+        except ImportError:
+            click.echo("Error: fzf_mode module not found. Please update cinebox.", err=True)
+        return
+
+    # 4. Direct-to-Action CLI: cinebox "query"
+    app = CineApp(
+        verbose=verbose,
+        provider_id=provider,
+        quality_override=quality,
+        media_type_filter=_parse_media_type(media_type),
+    )
+    if ctx.args:
+        query = " ".join(ctx.args)
+        app.run_direct_query(query)
+        return
+
+    # 5. Default: Launch main interactive loop
+    app.run_menu()
 
 
 @main.command()
@@ -850,9 +1359,16 @@ def main(ctx: click.Context, verbose: bool) -> None:
     type=click.Choice(["movie", "tv", "both"]),
     default="both",
 )
-def search(query: str, media_type: str) -> None:
+@click.pass_context
+def search(ctx: click.Context, query: str, media_type: str) -> None:
     """Search IMDb and browse results in the TUI."""
-    CineApp().run_search(query, _parse_media_type(media_type))
+    params = ctx.parent.params if ctx.parent else {}
+    app = CineApp(
+        verbose=params.get("verbose"),
+        provider_id=params.get("provider"),
+        quality_override=params.get("quality"),
+    )
+    app.run_search(query, _parse_media_type(media_type))
 
 
 @main.command("play")
@@ -860,9 +1376,17 @@ def search(query: str, media_type: str) -> None:
 @click.option("--type", "-t", "media_type", type=click.Choice(["movie", "tv"]), default="movie")
 @click.option("--season", "-s", type=int, default=None)
 @click.option("--episode", "-e", type=int, default=None)
-def play_cmd(imdb_id: str, media_type: str, season: int | None, episode: int | None) -> None:
+@click.pass_context
+def play_cmd(
+    ctx: click.Context, imdb_id: str, media_type: str, season: int | None, episode: int | None
+) -> None:
     """Stream a title directly by IMDb ID."""
-    app = CineApp()
+    params = ctx.parent.params if ctx.parent else {}
+    app = CineApp(
+        verbose=params.get("verbose"),
+        provider_id=params.get("provider"),
+        quality_override=params.get("quality"),
+    )
     mtype = MediaType.MOVIE if media_type == "movie" else MediaType.TV
     result = app._entry_to_result({"imdb_id": imdb_id, "title": imdb_id, "media_type": mtype.value})
     if result is None:
@@ -895,13 +1419,20 @@ def play_cmd(imdb_id: str, media_type: str, season: int | None, episode: int | N
     type=click.Choice(["movie", "tv", "both"]),
     default="both",
 )
-def download_cmd(query: str, quality: str | None, media_type: str) -> None:
+@click.pass_context
+def download_cmd(ctx: click.Context, query: str, quality: str | None, media_type: str) -> None:
     """Search and download a title locally."""
-    app = CineApp()
-    quality = quality or get("download", "quality", "1080p")
+    params = ctx.parent.params if ctx.parent else {}
+    # Use quality override from flag first, then global option, then config
+    target_quality = quality or params.get("quality") or get("download", "quality", "1080p")
+    app = CineApp(
+        verbose=params.get("verbose"),
+        provider_id=params.get("provider"),
+        quality_override=target_quality,
+    )
     try:
         results = app._load(
-            f"Searching '{query}'…", search_all, query, _parse_media_type(media_type), app.registry
+            f"Searching '{query}'…", search_all, query, _parse_media_type(media_type), app.provider
         )
     except Exception as e:  # noqa: BLE001 - user-facing
         click.echo(f"Error: {e}", err=True)
@@ -928,7 +1459,7 @@ def download_cmd(query: str, quality: str | None, media_type: str) -> None:
         chosen = next((r for r in results if r.label == pick), None)
     if chosen is None:
         return
-    app._hard_download(chosen, quality)
+    app._hard_download(chosen, target_quality)
 
 
 if __name__ == "__main__":

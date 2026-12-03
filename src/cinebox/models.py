@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -13,7 +15,7 @@ class MediaType(StrEnum):
 
 
 class SearchResult(BaseModel):
-    """A single result from the IMDb suggestion endpoint."""
+    """A single result from the IMDb suggestion endpoint or provider search."""
 
     imdb_id: str = Field(pattern=r"^tt\d+$|^[a-z0-9]+:[a-zA-Z0-9_-]+$")
     title: str
@@ -22,12 +24,44 @@ class SearchResult(BaseModel):
     cast: str = ""
     image_url: str = ""
 
+    # Enhanced rich metadata fields
+    title_ar: str = ""
+    synopsis: str = ""
+    studio: str = ""
+    score: str = "N/A"
+    rank: str = "N/A"
+    popularity: str = "N/A"
+    rating: str = "N/A"
+    premiered: str = ""
+    creators: str = ""
+    duration: str = "N/A"
+    genres: str = "N/A"
+    status: str = "N/A"
+    episodes: str = "N/A"
+    type: str = "SERIES"  # SERIES, MOVIE, OVA, SPECIAL
+    mal_id: str = "0"
+    relation_id: str = ""
+    title_romaji: str = ""
+    trailer: str = ""
+    yt_trailer: str = ""
+    thumbnail: str = ""
+    language: str = ""  # "dub" | "sub" | ""
+    content_type: str = ""  # "movie" | "tv" | "ova" | "special" | "unknown"
+    other_names: list[str] = Field(default_factory=list)
+    external_links: dict[str, str] = Field(default_factory=dict)
+    trailers: list[str] = Field(default_factory=list)
+
     @property
     def label(self) -> str:
         """fzf-friendly line format."""
         type_tag = "MOVIE" if self.media_type == MediaType.MOVIE else "TV"
         year = f" ({self.year})" if self.year else ""
         return f"[{type_tag}] {self.title}{year} — {self.imdb_id}"
+
+    @property
+    def display_title(self) -> str:
+        """Title for display (prefers English, falls back to Arabic)."""
+        return self.title or self.title_ar or self.imdb_id
 
     @classmethod
     def from_imdb_suggestion(cls, entry: object) -> SearchResult | None:
@@ -70,9 +104,20 @@ class SearchResult(BaseModel):
                 media_type=media_type,
                 cast=cast,
                 image_url=image,
+                thumbnail=image,
             )
         except ValueError:
             return None
+
+
+class AnimeResult(SearchResult):
+    """Detailed anime/movie result with rich metadata.
+
+    Inherits all fields from SearchResult. Used for detailed views
+    where full metadata (synopsis, genres, studio, etc.) is available.
+    """
+
+    pass
 
 
 def _classify_media(entry: dict) -> MediaType | None:
@@ -102,6 +147,67 @@ def _classify_media(entry: dict) -> MediaType | None:
     return None
 
 
+@dataclass
+class Episode:
+    """An episode with rich metadata."""
+
+    number: str
+    type: str = "Episode"
+    display_num: int = 1
+    season: int = 1
+    title: str = ""  # Arabic/English episode title
+    duration: str = ""  # e.g. "23:44"
+    thumbnail: str = ""
+    is_last: bool = False
+    url: str = ""
+    servers: list[dict[str, Any]] = field(default_factory=list)
+    anime_id: str = ""
+
+    def __post_init__(self):
+        # Ensure numeric fields are ints (providers return strings).
+        try:
+            self.display_num = int(self.display_num)
+        except (TypeError, ValueError):
+            self.display_num = 1
+        try:
+            self.season = int(self.season)
+        except (TypeError, ValueError):
+            self.season = 1
+        if self.season < 1:
+            self.season = 1
+
+
+@dataclass
+class QualityOption:
+    """A stream quality option with direct URL and metadata."""
+
+    name: str  # e.g. "FHD • 1080p (Full HD)"
+    server_key: str = "1080p"  # e.g. "1080p", "720p", "480p"
+    style: str = "info"  # UI style: info, warning, danger, success
+    direct_url: str = ""
+    res: str = ""
+    premium: bool = False
+    headers: dict[str, str] = field(default_factory=dict)
+    audio_lang: str = ""  # mpv --alang preference, e.g. "ara,ar"
+    ext: str = "mp4"  # container extension for downloads
+
+    @property
+    def url(self) -> str:
+        return self.direct_url
+
+    @url.setter
+    def url(self, val: str):
+        self.direct_url = val
+
+    @property
+    def resolution(self) -> str:
+        return self.res or self.server_key
+
+    @property
+    def server(self) -> str:
+        return self.name
+
+
 class SubtitleTrack(BaseModel):
     """A subtitle track offered by the provider or OpenSubtitles."""
 
@@ -126,7 +232,7 @@ class SubtitleTrack(BaseModel):
 
 
 class StreamInfo(BaseModel):
-    """A resolved playable stream."""
+    """A resolved playable stream (backward compatible)."""
 
     url: str
     provider: str

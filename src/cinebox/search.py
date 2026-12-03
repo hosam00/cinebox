@@ -87,7 +87,12 @@ def search_all(
     if registry is None:
         return results
     seen = {r.imdb_id for r in results}
-    for result in registry.search(query, media_type):
+    try:
+        keyword_results = registry.search(query, media_type) or []
+    except Exception as e:  # noqa: BLE001 - IMDb results are still useful
+        Log.debug(f"Keyword provider search failed: {e}")
+        keyword_results = []
+    for result in keyword_results:
         if result.imdb_id in seen:
             continue
         seen.add(result.imdb_id)

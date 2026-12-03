@@ -6,6 +6,7 @@ path at runtime. These tests pin the positional contracts.
 """
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -14,11 +15,19 @@ from cinebox.models import MediaType, SearchResult, StreamInfo
 from cinebox.ui import EpisodeChoice
 
 
-def _app(stream: StreamInfo):
-    """Real CineApp with a stubbed registry (no network at construct)."""
+def _app(stream: StreamInfo, monkeypatch):
+    """Real CineApp with a stubbed provider (no network at construct)."""
     app = cine.CineApp()
     app._interactive = False
-    app.registry = type("Reg", (), {"resolve": lambda *a, **k: stream})()
+    # Patch the class method for the duration of the test only; assigning it
+    # directly leaked a fake stream into every later test.
+    from cinebox.providers_new import ProviderManager
+
+    monkeypatch.setattr(
+        ProviderManager,
+        "resolve_with_fallback",
+        classmethod(lambda cls, *a, **k: stream),
+    )
     return app
 
 
@@ -47,10 +56,10 @@ class TestDownloadOne:
             "get",
             lambda section, key, default=None: default,
         )
-        _app(stream)._download_one(_chosen(), None, None, "480p")
+        _app(stream, monkeypatch)._download_one(_chosen(), None, None, "480p")
         assert captured["stream"] is stream
         assert captured["quality"] == "480p"
-        assert captured["filename"] is None
+        assert captured["filename"] == "Inception [480p]"
 
 
 class TestActDownload:
@@ -64,7 +73,7 @@ class TestActDownload:
 
         monkeypatch.setattr(cine, "download_stream", fake_download)
         quality_label = "1920x800 (4.5 Mbps)"
-        _app(stream)._act(stream, _chosen(), quality_label, None, None, "download")
+        _app(stream, monkeypatch)._act(stream, _chosen(), quality_label, None, None, "download")
         assert captured["quality"] == quality_label
         assert captured["format_selector"] == "bestvideo[height<=1080]+bestaudio/best[height<=1080]"
 
@@ -84,18 +93,18 @@ class TestDownloadEpisodes:
             "get",
             lambda section, key, default=None: default,
         )
-        _app(stream)._download_episodes(_chosen(), 1, [2, 4])
+        _app(stream, monkeypatch)._download_episodes(_chosen(), 1, [2, 4])
         assert len(captured) == 2
         assert captured[0][0] == "1080p"
         assert captured[1][0] == "1080p"
-        assert captured[0][1] == "Inception - S01E02"
-        assert captured[1][1] == "Inception - S01E04"
+        assert captured[0][1] == "Inception - S01E02 [1080p]"
+        assert captured[1][1] == "Inception - S01E04 [1080p]"
         assert captured[0][2] is None
 
 
 class TestHardDownload:
     def test_marked_picker_indices_map_to_episode_numbers(self, monkeypatch):
-        app = _app(StreamInfo(url="x", provider="fake"))
+        app = _app(StreamInfo(url="x", provider="fake"), monkeypatch)
         app._interactive = True
         chosen = SearchResult(
             imdb_id="tt0903747",
@@ -116,7 +125,7 @@ class TestHardDownload:
         assert [args[2] for args in captured] == [2, 4]
 
     def test_noninteractive_hard_download_selects_season(self, monkeypatch):
-        app = _app(StreamInfo(url="x", provider="fake"))
+        app = _app(StreamInfo(url="x", provider="fake"), monkeypatch)
         app._interactive = False
         chosen = SearchResult(
             imdb_id="tt0903747",
@@ -165,6 +174,7 @@ class TestTvFlow:
         class FakeApp:
             _interactive = True
             ui = FakeUi()
+            history = SimpleNamespace(progress_for_show=lambda *args: {})
             _marked_episode_numbers = staticmethod(cine.CineApp._marked_episode_numbers)
 
             def _episode_map(self, imdb_id):
@@ -238,21 +248,35 @@ class TestPlayWatchedEpisode:
 class TestPlaybackFailure:
     def test_nonzero_player_exit_is_reported(self, monkeypatch):
         stream = StreamInfo(url="https://cdn.example/ep.m3u8", provider="fake")
-        app = _app(stream)
+        app = _app(stream, monkeypatch)
         app._interactive = True
         messages = []
         monkeypatch.setattr(app, "_fetch_subtitle", lambda *args: None)
         monkeypatch.setattr(cine, "_prompt_player", lambda: "vlc")
         monkeypatch.setattr(app.ui, "now_playing", lambda *args: None)
         monkeypatch.setattr(app, "_message", lambda *args, **kwargs: messages.append(args))
-        monkeypatch.setattr(cine, "play", lambda *args, **kwargs: 1)
 
-        assert app._act(stream, _chosen(), "1080p", None, None, "watch") is False
+        # Mock PlayerManager.play to simulate failed playback
+        from cinebox import player as player_module
+
+        monkeypatch.setattr(
+            player_module.PlayerManager,
+            "play",
+            lambda *args, **kwargs: {
+                "time_pos": 0.0,
+                "duration": 0.0,
+                "percent": 0.0,
+                "completed": False,
+            },
+        )
+
+        result = app._act(stream, _chosen(), "1080p", None, None, "watch")
+        assert result is False
         assert messages
-        assert "exited with code 1" in messages[-1][1]
+        assert messages[0][0] == "Playback error"
 
     def test_failed_playback_skips_post_watch_menu(self, monkeypatch):
-        app = _app(StreamInfo(url="https://cdn.example/ep.m3u8", provider="fake"))
+        app = _app(StreamInfo(url="https://cdn.example/ep.m3u8", provider="fake"), monkeypatch)
         app._interactive = True
         app._load = lambda *args: StreamInfo(url="https://cdn.example/ep.m3u8", provider="fake")
         app._quality_and_act = lambda *args: ("watch", False)
@@ -266,8 +290,8 @@ class TestPlaybackFailure:
 
 
 class TestDirectEpisodePlayback:
-    def test_missing_episode_map_uses_requested_episode(self):
-        app = _app(StreamInfo(url="https://cdn.example/ep.m3u8", provider="fake"))
+    def test_missing_episode_map_uses_requested_episode(self, monkeypatch):
+        app = _app(StreamInfo(url="https://cdn.example/ep.m3u8", provider="fake"), monkeypatch)
         app._interactive = True
         app._episode_map = lambda *args: {}
         app._load = lambda *args: StreamInfo(url="https://cdn.example/ep.m3u8", provider="fake")

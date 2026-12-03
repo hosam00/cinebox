@@ -27,6 +27,14 @@ def _default_path() -> Path:
     return path
 
 
+def _as_float(value) -> float:
+    """Coerce a stored JSON value to float, defaulting to 0.0."""
+    try:
+        return float(value or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 class HistoryManager:
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or _default_path()
@@ -48,10 +56,23 @@ class HistoryManager:
         if not get("history", "enabled", True):
             return
         key = (item.get("imdb_id"), item.get("season"), item.get("episode"))
+        previous = next(
+            (
+                e
+                for e in self._load()
+                if (e.get("imdb_id"), e.get("season"), e.get("episode")) == key
+            ),
+            {},
+        )
         entries = [
             e for e in self._load() if (e.get("imdb_id"), e.get("season"), e.get("episode")) != key
         ]
         entry = dict(item)
+        # Re-adding a title (for example when playback starts) must not wipe
+        # the resume position saved by the previous session.
+        for field in ("time_pos", "percent", "duration"):
+            if field not in entry and previous.get(field) is not None:
+                entry[field] = previous[field]
         entry["last_watched"] = time.time()
         entries.insert(0, entry)
         try:
@@ -79,3 +100,59 @@ class HistoryManager:
             )
         ]
         self._save(entries)
+
+    def get_progress(
+        self, imdb_id: str, season: int | None = None, episode: int | None = None
+    ) -> dict:
+        """Find the saved time_pos and percentage for an item."""
+        for e in self._load():
+            if (
+                e.get("imdb_id") == imdb_id
+                and e.get("season") == season
+                and e.get("episode") == episode
+            ):
+                return {
+                    "time_pos": e.get("time_pos", 0.0),
+                    "percent": e.get("percent", 0.0),
+                    "duration": e.get("duration", 0.0),
+                }
+        return {"time_pos": 0.0, "percent": 0.0, "duration": 0.0}
+
+    def progress_for_show(self, imdb_id: str, season: int) -> dict[int, dict]:
+        """Return per-episode progress for one season, keyed by episode number."""
+        progress: dict[int, dict] = {}
+        for e in self._load():
+            if e.get("imdb_id") != imdb_id or e.get("season") != season:
+                continue
+            try:
+                episode = int(e.get("episode"))
+            except (TypeError, ValueError):
+                continue
+            progress[episode] = {
+                "time_pos": _as_float(e.get("time_pos")),
+                "percent": _as_float(e.get("percent")),
+                "duration": _as_float(e.get("duration")),
+                "last_watched": _as_float(e.get("last_watched")),
+            }
+        return progress
+
+    def update_progress(
+        self, imdb_id: str, season: int | None, episode: int | None, state: dict
+    ) -> None:
+        """Update playback state for an item in history."""
+        entries = self._load()
+        found = False
+        for e in entries:
+            if (
+                e.get("imdb_id") == imdb_id
+                and e.get("season") == season
+                and e.get("episode") == episode
+            ):
+                e["time_pos"] = state.get("time_pos", 0.0)
+                e["percent"] = state.get("percent", 0.0)
+                e["duration"] = state.get("duration", 0.0)
+                e["last_watched"] = time.time()
+                found = True
+                break
+        if found:
+            self._save(entries)

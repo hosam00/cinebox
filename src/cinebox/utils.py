@@ -101,6 +101,67 @@ def validate_stream_url(url: str) -> str:
     return url
 
 
+async def check_stream_reachable(
+    url: str, headers: dict[str, str] | None = None, timeout: float = 5.0
+) -> bool:
+    """Quick HEAD request to verify a stream URL is reachable (not 403/404).
+
+    Returns True if the stream responds with a success status (2xx).
+    """
+    try:
+        import httpx
+
+        from .config import DEFAULT_HEADERS
+
+        merged_headers = dict(DEFAULT_HEADERS)
+        if headers:
+            merged_headers.update(headers)
+
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.head(url, headers=merged_headers, follow_redirects=True)
+            if resp.status_code in (405, 501):
+                # Some CDNs reject HEAD but serve GET.
+                resp = await client.get(
+                    url,
+                    headers={**merged_headers, "Range": "bytes=0-0"},
+                    follow_redirects=True,
+                )
+            if resp.status_code == 416:
+                return True
+            return 200 <= resp.status_code < 400
+    except Exception:
+        return False
+
+
+def check_stream_reachable_sync(
+    url: str, headers: dict[str, str] | None = None, timeout: float = 5.0
+) -> bool:
+    """Synchronous version of check_stream_reachable for use in non-async contexts."""
+    try:
+        import httpx
+
+        from .config import DEFAULT_HEADERS
+
+        merged_headers = dict(DEFAULT_HEADERS)
+        if headers:
+            merged_headers.update(headers)
+
+        with httpx.Client(timeout=timeout) as client:
+            resp = client.head(url, headers=merged_headers, follow_redirects=True)
+            if resp.status_code in (405, 501):
+                # Some CDNs reject HEAD but serve GET.
+                resp = client.get(
+                    url,
+                    headers={**merged_headers, "Range": "bytes=0-0"},
+                    follow_redirects=True,
+                )
+            if resp.status_code == 416:
+                return True
+            return 200 <= resp.status_code < 400
+    except Exception:
+        return False
+
+
 def which(cmd: str) -> str | None:
     """Return absolute path to a command, or None if missing."""
     return shutil.which(cmd)
