@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.2.1"
+__version__ = "0.2.3"
 
 # GitHub releases API URL for cinebox
 API_RELEASES_URL = "https://api.github.com/repos/hosam00/cinebox/releases/latest"
