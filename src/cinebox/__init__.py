@@ -1247,25 +1247,69 @@ class CineApp:
 # -- click CLI ---------------------------------------------------------------
 
 
-class CineboxCLI(click.Group):
-    """Group that treats unknown first arguments as a direct search query.
+class _CineboxGroup(click.Group):
+    """Custom Click group treating unknown commands as direct search queries.
 
-    ``cinebox "Breaking Bad"`` must not fail with "No such command"; known
-    subcommands (``search``/``play``/``download``) still resolve normally.
+    In Click 8.5+, Group.parse_args splits remaining args into
+    _protected_args (first arg as command) and args (rest). We override to:
+    1. First parse known options
+    2. Check if first remaining arg is a known subcommand
+    3. If yes, let normal Group logic handle it
+    4. If no, keep ALL remaining as the query
     """
 
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
-        rest = super().parse_args(ctx, args)
-        protected = ctx.protected_args
-        if protected and protected[0] not in self.commands:
-            # Not a subcommand: keep every token as the direct search query.
-            ctx.args = [*protected, *ctx.args]
-            ctx.protected_args = []
-        return rest
+        # First, parse options using Command.parse_args (avoids Group's subcommand splitting)
+        remaining = click.Command.parse_args(self, ctx, args)
+
+        # Now check if the first remaining arg is a known subcommand
+        if remaining and remaining[0] in self.commands:
+            # It's a known subcommand - let Group.parse_args handle it normally
+            # We need to re-parse with the original args to let Group logic work
+            return super().parse_args(ctx, args)
+
+        # Not a subcommand - keep all remaining as query args
+        ctx.args = remaining
+        return remaining
+
+    def get_command(self, ctx: click.Context, cmd_name: str):
+        # Never match unknown commands - they'll be handled as query args
+        if cmd_name not in self.commands:
+            return None
+        return super().get_command(ctx, cmd_name)
+
+    def invoke(self, ctx: click.Context):
+        if ctx.invoked_subcommand is None and self.callback:
+            # Manually invoke callback for direct queries
+            import inspect
+
+            sig = inspect.signature(self.callback)
+            params = list(sig.parameters.values())
+            if params and params[0].name in ("ctx", "context"):
+                # pass_context callback - the decorator handles context injection
+                other_params = {k: v for k, v in ctx.params.items() if k not in ("ctx", "context")}
+                return self.callback(**other_params)
+            return self.callback(**ctx.params)
+        return super().invoke(ctx)
+
+
+def _build_cineapp(
+    verbose: bool,
+    provider: str | None,
+    quality: str | None,
+    media_type: str,
+) -> CineApp:
+    """Helper to create CineApp with common parameters."""
+    return CineApp(
+        verbose=verbose,
+        provider_id=provider,
+        quality_override=quality,
+        media_type_filter=_parse_media_type(media_type),
+    )
 
 
 @click.group(
-    cls=CineboxCLI,
+    cls=_CineboxGroup,
     invoke_without_command=True,
     context_settings={"ignore_unknown_options": True, "allow_extra_args": True},
 )
@@ -1295,7 +1339,21 @@ def main(
     interactive_fzf: bool,
     media_type: str,
 ) -> None:
-    """cinebox: Search, stream, and download movies and TV shows."""
+    """cinebox: Search, stream, and download movies and TV shows.
+
+    \b
+    Examples:
+      cinebox                          # Interactive TUI home screen
+      cinebox "breaking bad"           # Search and play directly
+      cinebox -i "dune"                # Fast fzf pipeline
+      cinebox -p vidsrc "matrix"       # Override provider
+      cinebox -q 720p "movie"          # Override quality
+      cinebox search "inception" -t movie
+      cinebox play tt0133093
+      cinebox play tt0903747 -t tv -s 1 -e 1
+      cinebox download "the matrix" -q 1080p
+      cinebox --update                 # Check for updates
+    """
     Log.verbose = verbose
     ensure_config()
 
@@ -1304,7 +1362,6 @@ def main(
         from .updater import check_for_updates, restart_application
 
         if check_for_updates(interactive=True, force=True):
-            # Replacement installed: relaunch into the new build.
             restart_application()
         ctx.exit(0)
 
@@ -1313,40 +1370,36 @@ def main(
             from .updater import perform_auto_update, restart_application
 
             if perform_auto_update():
-                # Update applied: replace this process with the new build.
                 restart_application()
                 ctx.exit(0)
         except Exception:
-            pass  # Silently skip auto-update failures
+            pass
 
-    # 2. Skip if a subcommand is explicitly invoked
+    # If a subcommand was invoked, let Click handle it
     if ctx.invoked_subcommand is not None:
         return
 
-    # 3. Handle Interactive FZF mode (-i)
+    # 2. Handle Interactive FZF mode (-i)
     if interactive_fzf:
         try:
             from .fzf_mode import run_fzf_mode
 
-            query = " ".join(ctx.args) if ctx.args else None
-            run_fzf_mode(initial_query=query, provider_id=provider, quality=quality)
+            query_str = " ".join(ctx.args) if ctx.args else None
+            run_fzf_mode(initial_query=query_str, provider_id=provider, quality=quality)
         except ImportError:
             click.echo("Error: fzf_mode module not found. Please update cinebox.", err=True)
         return
 
-    # 4. Direct-to-Action CLI: cinebox "query"
-    app = CineApp(
-        verbose=verbose,
-        provider_id=provider,
-        quality_override=quality,
-        media_type_filter=_parse_media_type(media_type),
-    )
+    # 3. Direct-to-Action CLI: cinebox "query" (check ctx.args for unknown tokens)
     if ctx.args:
-        query = " ".join(ctx.args)
-        app.run_direct_query(query)
+        # Unknown tokens are in ctx.args when allow_extra_args=True
+        query_str = " ".join(ctx.args)
+        app = _build_cineapp(verbose, provider, quality, media_type)
+        app.run_direct_query(query_str)
         return
 
-    # 5. Default: Launch main interactive loop
+    # 4. Default: Launch main interactive loop
+    app = _build_cineapp(verbose, provider, quality, media_type)
     app.run_menu()
 
 
